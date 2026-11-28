@@ -76,40 +76,67 @@ public struct ReplyInline: Equatable, Hashable, Sendable {
 
 public enum ReplyDocument {
     /// Per-parse memoization of `linkMatches`. A reference type so the recursive
-    /// `blocks` walk shares one table without `inout` — the table case maps over
-    /// headers and then over rows of cells, where an `inout` parameter would
-    /// violate exclusivity.
+    /// `blocks` walk shares one table. That is a choice, not a requirement: the
+    /// table case maps over headers and then over rows of cells, and nested
+    /// synchronous `map`s do not by themselves preclude threading an `inout`
+    /// parameter through them. The box was picked because it keeps the walk's
+    /// signature uniform; no exclusivity violation was demonstrated for `inout`.
     ///
-    /// The lifetime is a single parse, and that is the whole design: a table that
-    /// cannot outlive one parse needs no byte budget, no eviction, no lock and no
-    /// locale-generation invalidation, because it is never reachable from another
-    /// thread or another call. A process-wide table would hit more often (measured
-    /// on the 16k cold find-bar search: 94.0% of detector calls vs 56.7% for this
-    /// one, worth ~1231ms vs ~748ms of a 2190ms wall) but would have to carry all
-    /// four mechanisms plus lock contention at ~178k acquisitions per search,
-    /// which was not measured. Taking 60.8% of the larger figure is the trade for
-    /// removing an unmeasured risk rather than pricing it.
+    /// The lifetime is a single parse. That removes the *cross-call* hazards a
+    /// process-wide table would have: it is never reachable from another call or
+    /// another thread, so it needs no lock and no locale-generation invalidation,
+    /// and it cannot serve a result computed under a stale environment.
+    ///
+    /// What locality does NOT establish: the table's size is input-dependent. It
+    /// holds a copied key plus the detected matches for every distinct eligible
+    /// run text in the source, so a large source with high uniqueness produces a
+    /// large table for the duration of that parse. There is no fixed byte ceiling
+    /// and no independent peak-memory measurement backing one; "bounded" here
+    /// means only "dies with the parse", not "small".
+    ///
+    /// A process-wide table would hit more often (modeled from the 16k cold
+    /// find-bar attribution: 94.0% of detector calls vs 56.7% for this one). The
+    /// attribution's two net figures — ~1231ms global vs ~748ms local, of a
+    /// ~2190ms wall — are **modeled estimates, not upper bounds**: each subtracts
+    /// a deliberately overstated table cost from a gross saving ceiling, so a
+    /// cheaper bounded implementation could land above them, and neither may be
+    /// quoted as a measured gain. Their ratio (60.8%) is a ratio of two modeled
+    /// estimates, not a measured share of an implemented global variant. The
+    /// global route would also carry a byte budget, eviction, a lock and
+    /// locale-generation invalidation, plus ~178k acquisitions per search whose
+    /// contention cost was never measured. Choosing local trades a modeled
+    /// upside for removing that unmeasured risk, rather than pricing it.
     ///
     /// Keys are exact UTF-8 bytes, never a normalized, case-folded or trimmed
-    /// form: `linkMatches` is a pure function of `text`, so byte-identical input
-    /// is the only condition under which a cached result is known-identical.
-    /// This follows `RenderedSourceCache.SourceKey`, which already ships the same
+    /// form. The reason is the contract, not a proof of purity: byte-identical
+    /// input is the only condition under which a cached result is *known* to be
+    /// identical, so a canonicalizing key would make the cache correct only under
+    /// an extra assumption about the detector. (A NFC-normalized key is not
+    /// hypothetical — it was run as a mutation and it produced wrong link text and
+    /// an out-of-bounds UTF-16 subscript; the equivalence oracle now carries
+    /// canonically-equivalent-but-byte-distinct inputs to catch that class.)
+    /// This follows `RenderedSourceCache.SourceKey`, which ships the same
     /// byte-exact-key discipline.
     ///
-    /// Purity caveat, stated rather than assumed: that `linkMatches` is pure rests
-    /// on the detector returning the same matches for the same input. As
-    /// `RenderedSourceCache.swift` spells out, "the detector is constructed once"
-    /// is established but "results are stable at match time" is an assumption.
-    /// Scoping the table to one parse shrinks the window in which that assumption
-    /// could break; it does not prove it.
+    /// Purity is an ASSUMPTION and it is load-bearing here, so it belongs in the
+    /// inference rather than in a footnote: memoization preserves output only if
+    /// `linkMatches` returns the same matches for the same input *at every point
+    /// in the parse*. As `RenderedSourceCache.swift` spells out, the process-level
+    /// `static let` detector establishes that it is CONSTRUCTED once; that its
+    /// `matches` never consults runtime-mutable locale state is a platform
+    /// semantics assumption the `static` does not prove. Scoping the table to one
+    /// parse shrinks the window in which that assumption could break. It does not
+    /// close it, and nothing here should be read as a non-regression guarantee.
     private final class LinkMatchMemo {
         var table: [[UInt8]: [(range: NSRange, url: URL)]] = [:]
     }
 
     /// - Parameter memoizeLinkDetection: set false to bypass the per-parse memo.
-    ///   Both settings must produce identical blocks — that equivalence is the
-    ///   byte-level oracle this change is judged by, so the switch exists to make
-    ///   the two paths comparable in tests rather than to offer a product mode.
+    ///   Both settings must produce byte-identical blocks — that equivalence is
+    ///   the oracle this change is judged by, so the switch exists to make the two
+    ///   paths comparable in tests rather than to offer a product mode. The test
+    ///   compares UTF-8 bytes field by field, because `String ==` is canonical
+    ///   equality and would be weaker than the byte-exact key it is judging.
     public static func parse(_ source: String, documentLinks: Bool = false,
                              memoizeLinkDetection: Bool = true) -> [ReplyBlock] {
         blocks(Document(parsing: ReplyMath.normalizeDelimiters(source)), documentLinks: documentLinks,

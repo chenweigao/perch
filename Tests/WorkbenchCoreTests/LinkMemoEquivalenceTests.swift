@@ -37,6 +37,83 @@ extension ReplyDocument {
     }
 }
 
+// MARK: byte-exact comparison
+//
+// Swift's `String ==` is *canonical* equality, not byte equality: `"\u{00E9}"`
+// and `"e\u{0301}"` compare equal while their UTF-8 bytes differ. The memo key
+// is `Array(text.utf8)`, so an oracle that compares with the synthesized
+// `Equatable` is strictly WEAKER than the thing it judges. Round-7 review run 3
+// (B1) demonstrated exactly that: mutating the key to NFC-normalized bytes left
+// every `==` comparison green, because both spellings of a run text still
+// produced `==`-equal blocks even though the mutated memo handed the second
+// paragraph the first paragraph's UTF-16 ranges.
+//
+// So every string-bearing field is compared as UTF-8 bytes, and URLs by their
+// `absoluteString` bytes. `==` is still asserted alongside, since a byte-exact
+// match implies it and keeping both costs nothing.
+private func bytesOf(_ s: String) -> [UInt8] { Array(s.utf8) }
+private func urlBytes(_ u: URL?) -> [UInt8]? { u.map { Array($0.absoluteString.utf8) } }
+
+// Named per arity rather than overloaded: a single `byteIdentical` name across
+// element/array/block forms made the type checker give up ("unable to
+// type-check this expression in reasonable time") on the inline comparison, and
+// distinct names keep each body small enough to check.
+private func inlineBytesEqual(_ x: ReplyInline, _ y: ReplyInline) -> Bool {
+    guard bytesOf(x.text) == bytesOf(y.text) else { return false }
+    guard x.strong == y.strong, x.emphasis == y.emphasis else { return false }
+    guard x.code == y.code, x.strikethrough == y.strikethrough else { return false }
+    guard urlBytes(x.link) == urlBytes(y.link) else { return false }
+    return bytesOf(x.math ?? "") == bytesOf(y.math ?? "") && (x.math == nil) == (y.math == nil)
+}
+
+private func inlinesBytesEqual(_ a: [ReplyInline], _ b: [ReplyInline]) -> Bool {
+    guard a.count == b.count else { return false }
+    for (x, y) in zip(a, b) where !inlineBytesEqual(x, y) { return false }
+    return true
+}
+
+private func blockBytesEqual(_ a: ReplyBlock, _ b: ReplyBlock) -> Bool {
+    switch (a, b) {
+    case (.paragraph(let x), .paragraph(let y)):
+        return inlinesBytesEqual(x, y)
+    case (.heading(let n1, let x), .heading(let n2, let y)):
+        return n1 == n2 && inlinesBytesEqual(x, y)
+    case (.code(let l1, let s1), .code(let l2, let s2)):
+        return bytesOf(l1) == bytesOf(l2) && bytesOf(s1) == bytesOf(s2)
+    case (.math(let m1), .math(let m2)):
+        return bytesOf(m1) == bytesOf(m2)
+    case (.list(let l1), .list(let l2)):
+        guard l1.count == l2.count else { return false }
+        for (x, y) in zip(l1, l2) {
+            guard bytesOf(x.marker) == bytesOf(y.marker) else { return false }
+            guard blocksBytesEqual(x.blocks, y.blocks) else { return false }
+        }
+        return true
+    case (.quote(let x), .quote(let y)):
+        return blocksBytesEqual(x, y)
+    case (.table(let h1, let r1, let a1), .table(let h2, let r2, let a2)):
+        guard a1 == a2, h1.count == h2.count, r1.count == r2.count else { return false }
+        for (x, y) in zip(h1, h2) where !inlinesBytesEqual(x, y) { return false }
+        for (row1, row2) in zip(r1, r2) {
+            guard row1.count == row2.count else { return false }
+            for (x, y) in zip(row1, row2) where !inlinesBytesEqual(x, y) { return false }
+        }
+        return true
+    case (.alert(let k1, let x), .alert(let k2, let y)):
+        return k1 == k2 && blocksBytesEqual(x, y)
+    case (.rule, .rule):
+        return true
+    default:
+        return false
+    }
+}
+
+private func blocksBytesEqual(_ a: [ReplyBlock], _ b: [ReplyBlock]) -> Bool {
+    guard a.count == b.count else { return false }
+    for (x, y) in zip(a, b) where !blockBytesEqual(x, y) { return false }
+    return true
+}
+
 func checkLinkMemoEquivalence() throws {
     // MARK: corpus
 
@@ -99,6 +176,66 @@ func checkLinkMemoEquivalence() throws {
                        "trailing http://incomplete",
                        "UPPER HTTPS://CAPS.TEST/Path"]
 
+    // Canonically equivalent but BYTE-DISTINCT run texts, deliberately placed
+    // WITHIN ONE parse so a shared per-parse table has to keep them apart. This
+    // is the shape review run 3 (B1) used to expose an NFC-keyed mutation: two
+    // paragraphs whose texts are `==`-equal but not byte-equal, each followed by
+    // the same URL. A normalized key serves the second paragraph the first
+    // paragraph's UTF-16 ranges, which truncates the link text.
+    let encodingCases = [
+        "\u{00E9} http://a.co\n\ne\u{0301} http://a.co",
+        "e\u{0301} http://a.co\n\n\u{00E9} http://a.co",
+        "\u{00F1} https://n.test/x\n\nn\u{0303} https://n.test/x",
+        "\u{00C5} https://a.test/y\n\nA\u{030A} https://a.test/y",
+        "\u{00FC} see https://u.test/z\n\nu\u{0308} see https://u.test/z",
+        // Hangul: precomposed syllable vs its conjoining jamo decomposition.
+        "\u{D55C} https://h.test/k\n\n\u{1112}\u{1161}\u{11AB} https://h.test/k",
+        // Same shape inside a table cell, where the header/row maps are densest.
+        "| \u{00E9} https://t.test/e | x |\n| --- | --- |\n| e\u{0301} https://t.test/e | y |",
+        // Both spellings in one run, so the run text itself is not repeated.
+        "\u{00E9}e\u{0301} https://m.test/both and e\u{0301}\u{00E9} https://m.test/both",
+    ]
+
+    // GitHub-style alerts. The round-7 write-up listed alert among the covered
+    // block kinds, but the corpus as submitted had no `[!` marker at all —
+    // review run 3 (B1) caught the claim. `.alert` wraps nested blocks, so it
+    // exercises the memo across a recursion level the flat cases do not.
+    let alertCases = [
+        "> [!NOTE]\n> https://al.test/a\n>\n> https://al.test/a",
+        "> [!TIP] see https://al.test/b and https://al.test/b",
+        "> [!IMPORTANT]\n> 见$见https://al.test/c y$尾",
+        "> [!WARNING]\n> **bold https://al.test/d** https://al.test/d",
+        "> [!CAUTION]\n> `code https://al.test/e` https://al.test/e",
+        "> [!note] lowercase marker https://al.test/f",
+        "> [!NOTAKIND] not an alert kind, stays a quote https://al.test/g",
+        "> [!NOTE] &#36; entity inside an alert https://al.test/h",
+    ]
+
+    // Long runs. The fuzz generator below emits at most six short pieces, so
+    // nothing in the submitted corpus gave the memo a long key; a key-length
+    // regression (hashing or copying dominating, or a range computed against the
+    // wrong length) would have been invisible. One ~2 KB detector-eligible run,
+    // repeated so the second occurrence must be served from the table.
+    let longUnit = "https://long.test/" + String(repeating: "abcdefghij", count: 200) + "/end"
+    let longPara = "prefix " + longUnit + " suffix"
+    let longRunCases = [
+        longPara + "\n\n" + longPara,
+        longPara + " " + longPara + " " + longPara,
+        "| " + longUnit + " | x |\n| --- | --- |\n| " + longUnit + " | y |",
+    ]
+
+    // Plain witness texts: no URL, no `$`, no backtick, no link markup, so
+    // `linkBareURLs` finds nothing to materialize and `splitInline` has nothing
+    // to split. For these — and provably only for these — the runs the witness
+    // observes ARE the strings the detector was handed, and each paragraph is
+    // repeated within the same source so the per-parse table must serve the
+    // second one. They carry the >=100 requirement on their own rather than
+    // borrowing coverage from texts the witness has to discard.
+    let witnessTexts: [String] = (0..<140).map { i in
+        let sentence = "普通文本 已经处理 见 第 \(i) 段 处理完毕"
+        return sentence + "\n\n" + sentence
+    }
+
     // Same generator shape as `checkLinkScanContiguousUTF16`, with entity pieces
     // added so the fuzz corpus also exercises decoding, and with a distinct seed
     // so this check does not merely repeat the other check's sample.
@@ -120,28 +257,41 @@ func checkLinkMemoEquivalence() throws {
         fuzz.append(text)
     }
 
-    let corpus = entityCases + structuralCases + adversarial + fuzz
+    let corpus = entityCases + encodingCases + structuralCases + alertCases
+        + longRunCases + witnessTexts + adversarial + fuzz
 
     // MARK: parse-level equivalence, both documentLinks settings
 
-    var checked = 0
+    // Two counters, not one. Review run 3 (N4) correctly pointed out that the
+    // single `checked` counter conflated parse-level comparisons with the
+    // end-to-end search cases below, so the printed total was quoted as a number
+    // of parse comparisons when part of it was something else.
+    var parseComparisons = 0
     for text in corpus {
         for documentLinks in [false, true] {
             let withMemo = ReplyDocument.parse(text, documentLinks: documentLinks,
                                                memoizeLinkDetection: true)
             let without = ReplyDocument.parse(text, documentLinks: documentLinks,
                                               memoizeLinkDetection: false)
+            // Byte-exact FIRST: it is the stronger judgement and the one that
+            // matches the memo's key. `==` is kept as well because a byte match
+            // implies it, and dropping it would lose the canonical-equality view.
+            precondition(blocksBytesEqual(withMemo, without),
+                         "link memo changed parse output BYTES (documentLinks=\(documentLinks)) for input \(text.debugDescription)")
             precondition(withMemo == without,
                          "link memo changed parse output (documentLinks=\(documentLinks)) for input \(text.debugDescription)")
-            checked += 1
+            parseComparisons += 1
         }
         // Memoization must also be idempotent across repeated parses of the same
         // source: a fresh table per parse means the second call re-detects, and
         // must still agree.
         let again = ReplyDocument.parse(text, memoizeLinkDetection: true)
-        precondition(again == ReplyDocument.parse(text, memoizeLinkDetection: false),
+        let againWithout = ReplyDocument.parse(text, memoizeLinkDetection: false)
+        precondition(blocksBytesEqual(again, againWithout),
+                     "repeated memoized parse diverged in BYTES for \(text.debugDescription)")
+        precondition(again == againWithout,
                      "repeated memoized parse diverged for \(text.debugDescription)")
-        checked += 1
+        parseComparisons += 1
     }
 
     // MARK: end-to-end search equivalence
@@ -184,6 +334,7 @@ func checkLinkMemoEquivalence() throws {
                            entryCache: ConversationEntryCache(byteBudget: 0),
                            prefixCache: ConversationPrefixCache(byteBudget: 0))
     }
+    var searchCases = 0
     for query in ["repeat", "example", "https", "math", "见", "x"] {
         for running in [false, true] {
             let a = warm.hits(in: messages, query: query, running: running)
@@ -201,31 +352,87 @@ func checkLinkMemoEquivalence() throws {
                 precondition(!a.hits.isEmpty,
                              "query \(query.debugDescription) produced no hits; the end-to-end comparison would be vacuous")
             }
-            checked += 1
+            searchCases += 1
         }
     }
 
-    // Non-vacuity, established STRUCTURALLY rather than by instrumenting the
-    // product. An oracle that never exercises the cached path proves nothing, and
-    // this loop has been burned three times by assertions that run but cannot
-    // observe the defect they name -- so "the memo actually hit" is asserted, not
-    // assumed. A permanent counter inside `ReplyDocument` would be mutable global
-    // state in production, which is worse than the risk it guards; instead the
-    // witness inputs are parsed with the memo OFF and their run texts counted, so
-    // a duplicate proves the memoized path must have served a cached result.
-    // (Verified once with temporary instrumentation, since removed: the full
-    // corpus produced 29,003 lookups and 606 hits.)
-    var duplicateRunTexts = 0
-    for text in corpus {
-        var seen = Set<String>()
+    // MARK: non-vacuity witness
+    //
+    // An oracle that never exercises the cached path proves nothing, and this
+    // loop has repeatedly been burned by assertions that run but cannot observe
+    // the defect they name. The first version of this witness counted
+    // POST-materialization run texts through `Set<String>`. Review run 3 (B2)
+    // showed that is wrong twice over:
+    //
+    //   * `Set<String>` hashes and compares CANONICALLY, so byte-distinct
+    //     spellings collapse into one entry — the B1 defect again, in the very
+    //     assertion meant to guard coverage.
+    //   * post-materialization runs are not the detector's inputs. `linkBareURLs`
+    //     splits an eligible run into prefix/link/suffix pieces, and
+    //     `ReplyMath.splitInline` replaces each formula with the object
+    //     replacement character, manufacturing identical fragments out of
+    //     DISTINCT inputs. Three counterexamples the review exercised: 102
+    //     identical inline-code paragraphs and 102 identical explicit-link
+    //     paragraphs each reported 101 "duplicates" while contributing ZERO
+    //     detector-eligible repetition, and 102 distinct math paragraphs reported
+    //     101 duplicates for the same reason.
+    //
+    // The replacement counts only texts where the observed runs ARE the detector
+    // inputs, and that condition is checked rather than assumed:
+    //
+    //   * `linkBareURLs` (ReplyDocument.swift:238) calls the detector only when
+    //     `run.link == nil && !run.code`, and when it does split, it always emits
+    //     at least one run with `link != nil`. So observing NO run with a link
+    //     proves no split happened, i.e. each run is exactly what was detected on.
+    //   * `code` runs were never detected on, and `math != nil` runs (or the
+    //     siblings splitInline leaves beside them) are post-materialization
+    //     artifacts, so any text producing either is skipped whole.
+    //
+    // A text that fails the check contributes nothing, so the count is a
+    // conservative LOWER bound on real memo hits. It is still not a hit count and
+    // must not be quoted as one.
+    func faithfulDetectorInputs(_ text: String) -> [[UInt8]]? {
+        var keys: [[UInt8]] = []
         for block in ReplyDocument.parse(text, memoizeLinkDetection: false) {
-            for run in ReplyDocument.runs(of: block) where !run.text.isEmpty {
-                if !seen.insert(run.text).inserted { duplicateRunTexts += 1 }
+            for run in ReplyDocument.runs(of: block) {
+                if run.link != nil || run.code || run.math != nil { return nil }
+                if !run.text.isEmpty { keys.append(Array(run.text.utf8)) }
             }
         }
+        return keys
     }
-    precondition(duplicateRunTexts >= 100,
-                 "ORACLE WOULD BE NEARLY VACUOUS: only \(duplicateRunTexts) repeated run texts in the corpus, so the cached path is barely exercised")
+    func duplicateDetectorInputs(_ texts: [String]) -> (duplicates: Int, witnessed: Int) {
+        var duplicates = 0, witnessed = 0
+        for text in texts {
+            guard let keys = faithfulDetectorInputs(text) else { continue }
+            witnessed += 1
+            var seen = Set<[UInt8]>()
+            for key in keys where !seen.insert(key).inserted { duplicates += 1 }
+        }
+        return (duplicates, witnessed)
+    }
 
-    print("PASS: link-detection memoization is output-identical to the unmemoized path (\(checked) comparisons; \(duplicateRunTexts) repeated run texts prove the cached path was exercised; \(entityCases.count) entity-decoding, \(structuralCases.count) structural, \(adversarial.count) adversarial, \(fuzz.count) fuzz texts, both documentLinks settings, plus end-to-end search)")
+    // Negative controls, one per counterexample the review supplied. Each must
+    // contribute ZERO; if any does not, the witness has regressed to counting
+    // materialized output again.
+    precondition(duplicateDetectorInputs(
+        [String(repeating: "`code https://nv.test/a`\n\n", count: 102)]).duplicates == 0,
+        "witness counted inline-code runs, which linkBareURLs never detects on")
+    precondition(duplicateDetectorInputs(
+        [String(repeating: "[label https://nv.test/b](https://nv.test/c)\n\n", count: 102)]).duplicates == 0,
+        "witness counted explicit-link runs, which linkBareURLs never detects on")
+    precondition(duplicateDetectorInputs(
+        [(0..<102).map { "$x_\($0)$ formula" }.joined(separator: "\n\n")]).duplicates == 0,
+        "witness counted object-replacement fragments of DISTINCT math inputs as duplicates")
+    // Positive control: a plain repeated paragraph must be counted, or the
+    // negative controls could be passing by rejecting everything.
+    precondition(duplicateDetectorInputs(
+        ["普通文本 已经处理 见\n\n普通文本 已经处理 见"]).duplicates >= 1,
+        "witness rejected a plain repeated paragraph; it would pass vacuously")
+
+    let witness = duplicateDetectorInputs(corpus)
+    precondition(witness.duplicates >= 100,
+                 "ORACLE WOULD BE NEARLY VACUOUS: only \(witness.duplicates) repeated detector inputs across \(witness.witnessed) witnessable texts, so the cached path is barely exercised")
+
+    print("PASS: link-detection memoization is byte-identical to the unmemoized path (\(parseComparisons) parse comparisons + \(searchCases) end-to-end search cases; \(witness.duplicates) repeated detector inputs across \(witness.witnessed) witnessable texts prove the cached path was exercised; \(entityCases.count) entity-decoding, \(encodingCases.count) encoding-distinct, \(structuralCases.count) structural, \(alertCases.count) alert, \(longRunCases.count) long-run, \(adversarial.count) adversarial, \(witnessTexts.count) plain-witness, \(fuzz.count) fuzz texts, both documentLinks settings)")
 }
