@@ -434,5 +434,24 @@ func checkLinkMemoEquivalence() throws {
     precondition(witness.duplicates >= 100,
                  "ORACLE WOULD BE NEARLY VACUOUS: only \(witness.duplicates) repeated detector inputs across \(witness.witnessed) witnessable texts, so the cached path is barely exercised")
 
-    print("PASS: link-detection memoization is byte-identical to the unmemoized path (\(parseComparisons) parse comparisons + \(searchCases) end-to-end search cases; \(witness.duplicates) repeated detector inputs across \(witness.witnessed) witnessable texts prove the cached path was exercised; \(entityCases.count) entity-decoding, \(encodingCases.count) encoding-distinct, \(structuralCases.count) structural, \(alertCases.count) alert, \(longRunCases.count) long-run, \(adversarial.count) adversarial, \(witnessTexts.count) plain-witness, \(fuzz.count) fuzz texts, both documentLinks settings)")
+    // Composition of that count, measured and printed rather than left implicit.
+    // The >=100 threshold is carried almost entirely by the dedicated plain-witness
+    // group (measured: 140 of 149), so the threshold alone is a WEAK tripwire for
+    // edits elsewhere in the corpus — deleting every entity, encoding, structural,
+    // alert, long-run and fuzz case would still leave 140. Two things follow, and
+    // both are stated instead of hidden:
+    //   * the partition is asserted to add up, so the split cannot drift silently;
+    //   * the corpus OUTSIDE the planted group must contribute at least one
+    //     duplicate, i.e. the equivalence corpus itself — not just texts planted
+    //     for the witness — exercises the cached path. `>= 1` is the minimal
+    //     meaningful statement, not a threshold tuned to pass: the measured value
+    //     is printed next to it so a future drop is visible rather than inferred.
+    let planted = duplicateDetectorInputs(witnessTexts)
+    let unplanted = duplicateDetectorInputs(corpus.filter { !witnessTexts.contains($0) })
+    precondition(planted.duplicates + unplanted.duplicates == witness.duplicates,
+                 "witness split does not add up: planted \(planted.duplicates) + unplanted \(unplanted.duplicates) != total \(witness.duplicates)")
+    precondition(unplanted.duplicates >= 1,
+                 "the corpus OUTSIDE the dedicated witness group produces no repeated detector input, so the equivalence corpus itself never exercises the cached path")
+
+    print("PASS: link-detection memoization is byte-identical to the unmemoized path (\(parseComparisons) parse comparisons + \(searchCases) end-to-end search cases; \(witness.duplicates) repeated detector inputs across \(witness.witnessed) witnessable texts [\(planted.duplicates) from the \(witnessTexts.count) planted plain-witness texts + \(unplanted.duplicates) from the other \(unplanted.witnessed) witnessable texts] prove the cached path was exercised; \(entityCases.count) entity-decoding, \(encodingCases.count) encoding-distinct, \(structuralCases.count) structural, \(alertCases.count) alert, \(longRunCases.count) long-run, \(adversarial.count) adversarial, \(witnessTexts.count) plain-witness, \(fuzz.count) fuzz texts, both documentLinks settings)")
 }
