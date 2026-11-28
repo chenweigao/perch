@@ -42,11 +42,24 @@ extension ReplyDocument {
 // Swift's `String ==` is *canonical* equality, not byte equality: `"\u{00E9}"`
 // and `"e\u{0301}"` compare equal while their UTF-8 bytes differ. The memo key
 // is `Array(text.utf8)`, so an oracle that compares with the synthesized
-// `Equatable` is strictly WEAKER than the thing it judges. Round-7 review run 3
-// (B1) demonstrated exactly that: mutating the key to NFC-normalized bytes left
-// every `==` comparison green, because both spellings of a run text still
-// produced `==`-equal blocks even though the mutated memo handed the second
-// paragraph the first paragraph's UTF-16 ranges.
+// `Equatable` is WEAKER than the thing it judges: it cannot distinguish two
+// spellings that the byte key treats as different inputs.
+//
+// Round-7 review run 3 (B1) mutated the key to NFC-normalized bytes and the whole
+// suite stayed green — reproduced here: 115 PASS / 0 FAIL / exit 0 against the
+// pre-fix test file. **The reason was NOT that `==` compared canonically-equal
+// blocks and therefore missed a difference.** With the discriminating input now in
+// the corpus, `==` catches that mutation too: demoting both assertions to markers
+// and re-running gave "bytes differ" 2×, "`==` differs" 2×, and "bytes differ but
+// `==` equal" **0×**. The actual reason the old suite passed is that **the corpus
+// contained no canonically-equivalent-but-byte-distinct run texts within one
+// parse**, so the mutation was never exercised. (An earlier version of this comment
+// attributed the survival to canonical-equal output; review run 4, N4, is right
+// that the cause was the missing corpus shape.)
+//
+// Byte comparison is therefore kept because the judgement should match the key's
+// discipline and because it fires first — **not** because it is provably stronger
+// on this corpus, which was not established.
 //
 // So every string-bearing field is compared as UTF-8 bytes, and URLs by their
 // `absoluteString` bytes. `==` is still asserted alongside, since a byte-exact
@@ -341,8 +354,12 @@ func checkLinkMemoEquivalence() throws {
             let b = freshOracle().hits(in: messages, query: query, running: running)
             precondition(a == b,
                          "warm-instance search differs from the zero-budget oracle for query \(query.debugDescription) running=\(running)")
-            // Determinism: a second pass over the same instance, whose per-parse
-            // tables are freshly allocated each time, must not drift.
+            // Determinism: a second pass over the same instance must return the same
+            // hits. Note this does NOT necessarily re-parse — the instance's
+            // RenderedSourceCache can serve the rendered sources, so the second pass
+            // may allocate no memo table at all. What is asserted is only that
+            // repeated queries on one instance are stable; an earlier version of this
+            // comment implied fresh per-parse tables were involved (review run 4, N4).
             let c = warm.hits(in: messages, query: query, running: running)
             precondition(a == c,
                          "repeated search on the same instance drifted for query \(query.debugDescription)")
@@ -377,25 +394,53 @@ func checkLinkMemoEquivalence() throws {
     //     detector-eligible repetition, and 102 distinct math paragraphs reported
     //     101 duplicates for the same reason.
     //
-    // The replacement counts only texts where the observed runs ARE the detector
-    // inputs, and that condition is checked rather than assumed:
+    // The v2 replacement restricted to runs with no link/code/math and argued that
+    // "linkBareURLs always emits a linked run when it splits, so observing no link
+    // anywhere proves no split happened". Review run 4 (R4-1) broke that argument with
+    // paths that never go through link detection at all, or change the text after it:
     //
-    //   * `linkBareURLs` (ReplyDocument.swift:238) calls the detector only when
-    //     `run.link == nil && !run.code`, and when it does split, it always emits
-    //     at least one run with `link != nil`. So observing NO run with a link
-    //     proves no split happened, i.e. each run is exactly what was detected on.
-    //   * `code` runs were never detected on, and `math != nil` runs (or the
-    //     siblings splitInline leaves beside them) are post-materialization
-    //     artifacts, so any text producing either is skipped whole.
+    //   * HTMLBlock bypasses `linkBareURLs` entirely — ReplyDocument returns
+    //     `.paragraph([ReplyInline(text: value.rawHTML)])` directly, an unflagged run
+    //     that was never a detector input;
+    //   * `ReplyAlert.rewrite` runs AFTER detection and replaces/trims the first run's
+    //     text, so distinct detector inputs (differing only in the whitespace after
+    //     `[!NOTE]`) become identical unflagged output runs;
+    //   * independently, display-math conversion can erase linked runs altogether, so
+    //     "no observed link" is too broad even apart from those two.
     //
-    // A text that fails the check contributes nothing, so the count is a
-    // conservative LOWER bound on real memo hits. It is still not a hit count and
-    // must not be quoted as one.
-    func faithfulDetectorInputs(_ text: String) -> [[UInt8]]? {
+    // So this version does NOT infer provenance from the output. It counts only texts
+    // whose provenance is provable from the INPUT side, and re-checks every condition on
+    // the output as well, so a text violating any condition contributes nothing:
+    //
+    //   source side — no `$`, no `<`, no backtick, no `[!`, and no `&#` character
+    //     reference at all. The last one matters because cmark decodes entities AFTER
+    //     `normalizeDelimiters` (round 6's B2 lesson), so `&#36;` would introduce a `$`
+    //     that scanning the source for `$` alone would miss.
+    //   output side — every block is `.paragraph`, and every run has `link == nil`,
+    //     `code == false`, `math == nil` and no `$` in its text.
+    //
+    // Under those conditions: no HTMLBlock or InlineHTML can exist (no `<`); no alert
+    // rewrite can have run (no `[!`, and no `.alert` block is present); no math splitting
+    // can have run (no `$` in the source and none in any decoded run); and `linkBareURLs`
+    // returned every run unchanged, because a split always emits a run with a non-nil link
+    // and none was observed. Therefore the observed run texts ARE exactly the strings
+    // handed to the detector, and byte-duplicates among them are real memo hits.
+    //
+    // This is deliberately NARROW: it rejects most of the corpus, including every text
+    // with a URL, table, list, heading, code, math, HTML or alert. The count is therefore
+    // a conservative LOWER bound on real memo hits, not a hit count, and must not be
+    // quoted as one. Narrowness is the price of the predicate being provable rather than
+    // plausible: the two previous versions were each refuted by a shape their author had
+    // not thought of, which is what happens when provenance is inferred from output.
+    func provenDetectorInputs(_ text: String) -> [[UInt8]]? {
+        if text.contains("$") || text.contains("<") || text.contains("`")
+            || text.contains("[!") || text.contains("&#") { return nil }
         var keys: [[UInt8]] = []
         for block in ReplyDocument.parse(text, memoizeLinkDetection: false) {
+            guard case .paragraph = block else { return nil }
             for run in ReplyDocument.runs(of: block) {
                 if run.link != nil || run.code || run.math != nil { return nil }
+                if run.text.contains("$") { return nil }
                 if !run.text.isEmpty { keys.append(Array(run.text.utf8)) }
             }
         }
@@ -404,7 +449,7 @@ func checkLinkMemoEquivalence() throws {
     func duplicateDetectorInputs(_ texts: [String]) -> (duplicates: Int, witnessed: Int) {
         var duplicates = 0, witnessed = 0
         for text in texts {
-            guard let keys = faithfulDetectorInputs(text) else { continue }
+            guard let keys = provenDetectorInputs(text) else { continue }
             witnessed += 1
             var seen = Set<[UInt8]>()
             for key in keys where !seen.insert(key).inserted { duplicates += 1 }
@@ -424,6 +469,19 @@ func checkLinkMemoEquivalence() throws {
     precondition(duplicateDetectorInputs(
         [(0..<102).map { "$x_\($0)$ formula" }.joined(separator: "\n\n")]).duplicates == 0,
         "witness counted object-replacement fragments of DISTINCT math inputs as duplicates")
+    // The two counterexamples review run 4 (R4-1) supplied for the v2 predicate.
+    // Both produce unflagged duplicate OUTPUT runs that were never duplicate detector
+    // inputs, so both must contribute ZERO.
+    precondition(duplicateDetectorInputs(
+        [Array(repeating: "<div>ordinary</div>", count: 102).joined(separator: "\n\n")]).duplicates == 0,
+        "witness counted HTMLBlock runs, which never reach linkBareURLs at all")
+    precondition(duplicateDetectorInputs(
+        ["> [!NOTE] ordinary\n\n> [!TIP] ordinary"]).duplicates == 0,
+        "witness counted alert runs whose text ReplyAlert.rewrite changed after detection")
+    precondition(duplicateDetectorInputs(
+        [(0..<102).map { "> [!NOTE]" + String(repeating: " ", count: 1 + ($0 % 7)) + "ordinary" }
+            .joined(separator: "\n\n")]).duplicates == 0,
+        "witness counted alerts whose DISTINCT detector inputs all trim to the same output run")
     // Positive control: a plain repeated paragraph must be counted, or the
     // negative controls could be passing by rejecting everything.
     precondition(duplicateDetectorInputs(
