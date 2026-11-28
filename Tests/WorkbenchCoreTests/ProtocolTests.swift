@@ -98,6 +98,7 @@ struct ProtocolTests {
         checkConversationRowGeometry()
         checkReplyDocument()
         checkLinkScanContiguousUTF16()
+        try checkLinkMemoEquivalence()
         checkNormalizeDelimitersByteGuard()
         checkSplitInlineByteGuard()
         checkReplyMath()
