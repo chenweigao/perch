@@ -75,72 +75,284 @@ public struct ReplyInline: Equatable, Hashable, Sendable {
 }
 
 public enum ReplyDocument {
-    /// Per-parse memoization of `linkMatches`. A reference type so the recursive
-    /// `blocks` walk shares one table. That is a choice, not a requirement: the
-    /// table case maps over headers and then over rows of cells, and nested
-    /// synchronous `map`s do not by themselves preclude threading an `inout`
-    /// parameter through them. The box was picked because it keeps the walk's
-    /// signature uniform; no exclusivity violation was demonstrated for `inout`.
+    /// Process-wide memoization of `linkMatches`, keyed on the exact UTF-8 bytes of
+    /// the run text being detected. A reference type so the recursive `blocks` walk
+    /// shares one table.
     ///
-    /// The lifetime is a single parse. That removes the *cross-call* hazards a
-    /// process-wide table would have: it is never reachable from another call or
-    /// another thread, so it needs no lock and no locale-generation invalidation,
-    /// and it cannot serve a result computed under a stale environment.
+    /// Round 9 replaces round 7's per-parse table with this one. The shape is
+    /// deliberately copied from `RenderedSourceCache` rather than invented: the same
+    /// byte-exact key discipline, the same `Hasher.combine(bytes:)` hashing over a
+    /// contiguous buffer, the same lock → produce-outside-the-lock → re-check
+    /// generation → insert → batch-LRU sequence, the same 32 MiB default budget and
+    /// the same `NSLocale.currentLocaleDidChangeNotification` invalidation. Two
+    /// caches in one product that solved the same five problems in different ways
+    /// would be a defect, not a choice.
     ///
-    /// What locality does NOT establish: the table's size is input-dependent. It
-    /// holds a copied key plus the detected matches for every distinct eligible
-    /// run text in the source, so a large source with high uniqueness produces a
-    /// large table for the duration of that parse. There is no fixed byte ceiling
-    /// and no independent peak-memory measurement backing one; "bounded" here
-    /// means only "dies with the parse", not "small".
+    /// **What round 7's locality bought, and what now pays for it instead.** The
+    /// per-parse table argued that a lifetime of one parse removes the *cross-call*
+    /// hazards: never reachable from another call or another thread, so it needed no
+    /// lock and no locale-generation invalidation, and it could not serve a result
+    /// computed under a stale environment. **Those hazards are real, and this type
+    /// re-introduces every one of them.** Each is discharged explicitly rather than
+    /// avoided: reachability from other threads → `lock`; a result computed under a
+    /// stale environment → `generation`, checked on hit *and* again before insert;
+    /// unbounded growth → `byteBudget`, with batch-LRU eviction and refusal to admit
+    /// a single value whose cost exceeds the whole budget. What locality did give for
+    /// free and cannot be recovered is *scope*: a wrong entry here can outlive the
+    /// parse that made it.
     ///
-    /// A process-wide table would hit more often (modeled from the 16k cold
-    /// find-bar attribution: 94.0% of detector calls vs 56.7% for this one). The
-    /// attribution's two net figures — ~1231ms global vs ~748ms local, of a
-    /// ~2190ms wall — are **modeled estimates, not upper bounds**: each subtracts
-    /// a deliberately overstated table cost from a gross saving ceiling, so a
-    /// cheaper bounded implementation could land above them, and neither may be
-    /// quoted as a measured gain. Their ratio (60.8%) is a ratio of two modeled
-    /// estimates, not a measured share of an implemented global variant. The
-    /// global route would also carry a byte budget, eviction, a lock and
-    /// locale-generation invalidation, plus ~178k acquisitions per search whose
-    /// contention cost was never measured. Choosing local trades a modeled
-    /// upside for removing that unmeasured risk, rather than pricing it.
+    /// **The purity assumption got wider, and this says so.** Memoization preserves
+    /// output only if `linkMatches` returns the same matches for the same input *at
+    /// every point in the process*. As `RenderedSourceCache.swift` spells out, the
+    /// process-level `static let` detector establishes that it is CONSTRUCTED once;
+    /// that its `matches` never consults runtime-mutable locale state is a platform
+    /// semantics assumption the `static` does not prove, and link state feeds
+    /// ReplyMath's math-split admission, so detector behavior is not irrelevant to
+    /// the parsed result. Round 7's per-parse scope *shrank* the window in which that
+    /// assumption could break. **This table widens it to the whole process lifetime**
+    /// — a new semantic risk relative to round 7, not a continuation of the old one.
+    /// The generation counter bounds it only for locale changes the system actually
+    /// reports. Nothing here should be read as a non-regression guarantee.
     ///
-    /// Keys are exact UTF-8 bytes, never a normalized, case-folded or trimmed
-    /// form. The reason is the contract, not a proof of purity: byte-identical
-    /// input is the only condition under which a cached result is *known* to be
-    /// identical, so a canonicalizing key would make the cache correct only under
-    /// an extra assumption about the detector. (A NFC-normalized key is not
-    /// hypothetical — it was run as a mutation and it produced wrong link text and
-    /// an out-of-bounds UTF-16 subscript; the equivalence oracle now carries
-    /// canonically-equivalent-but-byte-distinct inputs to catch that class.)
-    /// This follows `RenderedSourceCache.SourceKey`, which ships the same
-    /// byte-exact-key discipline.
+    /// **Contention was measured on a prototype, not on this code.** Round 8 timed an
+    /// instrumented process-wide table of this shape on the 16k cold find-bar
+    /// fixture: the primary thread's own lock-region time per acquisition rose by
+    /// +106.694 ns corrected / +107.119 ns raw at two concurrent searches (both
+    /// series 7 slow / 0 fast, ranges disjoint), extrapolating to at most +20.282ms
+    /// on top of a 23.206ms single-search cost — 18.01% of the pre-committed refute
+    /// line. **Read that with its three limits**: it was an *instrumented prototype*,
+    /// not this implementation; the interval is an *inclusive* contention cost; and
+    /// the total is an *extrapolation over a workload that was not measured*, since
+    /// the two arms did different amounts of detection work. Round 8 accordingly
+    /// recorded the concurrency cost limb as **not established**, so this comment
+    /// must not be read as "measured, no problem" — only as "measured on a prototype,
+    /// scope and limits in the round-8 page §6.4".
     ///
-    /// Purity is an ASSUMPTION and it is load-bearing here, so it belongs in the
-    /// inference rather than in a footnote: memoization preserves output only if
-    /// `linkMatches` returns the same matches for the same input *at every point
-    /// in the parse*. As `RenderedSourceCache.swift` spells out, the process-level
-    /// `static let` detector establishes that it is CONSTRUCTED once; that its
-    /// `matches` never consults runtime-mutable locale state is a platform
-    /// semantics assumption the `static` does not prove. Scoping the table to one
-    /// parse shrinks the window in which that assumption could break. It does not
-    /// close it, and nothing here should be read as a non-regression guarantee.
-    private final class LinkMatchMemo {
-        var table: [[UInt8]: [(range: NSRange, url: URL)]] = [:]
+    /// Keys are exact UTF-8 bytes, never a normalized, case-folded or trimmed form.
+    /// The reason is the contract, not a proof of purity: byte-identical input is the
+    /// only condition under which a cached result is *known* to be identical, so a
+    /// canonicalizing key would make the cache correct only under an extra assumption
+    /// about the detector. (A NFC-normalized key is not hypothetical — it was run as a
+    /// mutation and it produced wrong link text and an out-of-bounds UTF-16
+    /// subscript; the equivalence oracle carries canonically-equivalent-but-byte-
+    /// distinct inputs to catch that class.)
+    public final class LinkMatchMemo: @unchecked Sendable {
+        /// The process-wide table `parse` uses by default. Callers that must observe
+        /// a cold table — benchmarks, the equivalence oracle — inject a fresh
+        /// instance instead; the default argument keeps every existing call site
+        /// unchanged. Same injection shape as `ConversationSearch.init(renderedCache:)`.
+        public static let shared = LinkMatchMemo()
+
+        /// Estimated byte budget for stored matches (an estimate, not a hard RSS
+        /// limit — see `cost`).
+        public let byteBudget: Int
+
+        private struct Node {
+            let matches: [(range: NSRange, url: URL)]
+            let cost: Int
+            var lastUse: UInt64
+            let generation: Int
+        }
+
+        /// Table key: the run text's exact UTF-8 bytes. Equality stays byte-wise
+        /// (never canonical); hashing goes through `Hasher.combine(bytes:)` over the
+        /// contiguous buffer rather than the per-element `Array<UInt8>` walk, as
+        /// `RenderedSourceCache.SourceKey` does and for the reason recorded there.
+        public struct MatchKey: Hashable {
+            public let bytes: [UInt8]
+            public init(_ bytes: [UInt8]) { self.bytes = bytes }
+            public func hash(into hasher: inout Hasher) {
+                bytes.withUnsafeBufferPointer { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+            }
+            public static func == (lhs: MatchKey, rhs: MatchKey) -> Bool { lhs.bytes == rhs.bytes }
+        }
+
+        /// Standing in for a retained `URL`'s object header plus a typical short
+        /// absolute string. An estimate; see `cost`.
+        private static let urlObjectOverheadBytes = 48
+
+        /// Cost model — an ESTIMATE, not RSS. The shape follows the product's own
+        /// `RenderedSourceCache` (`produced.utf16.count * 2 + key.bytes.count`): the
+        /// stored key's bytes plus a per-unit charge for the value. The per-unit
+        /// charge is explicit here instead of a UTF-16 length because the value is
+        /// `[(NSRange, URL)]`: `MemoryLayout<NSRange>.size` (16 on 64-bit, two `Int`s)
+        /// plus `urlObjectOverheadBytes`. Only the key-bytes term is exact.
+        ///
+        /// This is deliberately NOT the round-8 probe's `keyBytes + 32 × matches`:
+        /// that constant belonged to a throwaway harness, and mixing the two would
+        /// make round 8's occupancy figure and this cache's silently incomparable.
+        /// **Because the constant differs, round 8's "0.588202 MiB of 32 MiB" does not
+        /// transfer to this implementation** — the round-9 memory measurement has to
+        /// re-establish it against real values rather than inherit it.
+        private static func cost(keyBytes: Int, matches: [(range: NSRange, url: URL)]) -> Int {
+            keyBytes + matches.count * (MemoryLayout<NSRange>.size + urlObjectOverheadBytes)
+        }
+
+        private let lock = NSLock()
+        private var table: [MatchKey: Node] = [:]
+        private var estimatedBytes = 0
+        private var tick: UInt64 = 0
+        private var generation = 0
+        private var localeObserver: NSObjectProtocol?
+
+        public init(byteBudget: Int = 32 * 1024 * 1024) {
+            self.byteBudget = byteBudget
+            localeObserver = NotificationCenter.default.addObserver(
+                forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                guard let self else { return }
+                self.lock.lock()
+                self.generation += 1
+                self.table.removeAll()
+                self.estimatedBytes = 0
+                self.lock.unlock()
+            }
+        }
+
+        deinit {
+            if let localeObserver {
+                NotificationCenter.default.removeObserver(localeObserver)
+            }
+        }
+
+        /// Current estimated stored bytes (cost-estimate convention above);
+        /// observable for pins, diagnostics and the oracle's eviction witness.
+        public var estimatedByteCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return estimatedBytes
+        }
+
+        /// Read-only counters, snapshotted under the lock.
+        ///
+        /// These exist because a cache equivalence test that cannot see whether the
+        /// cache was ever *used* passes trivially: a table that is never consulted and
+        /// a table that is consulted and correct are indistinguishable by output alone.
+        /// The round-9 oracle's non-empty witnesses need `hits` and `insertions` to
+        /// assert that a warm parse really was served from the table, and the
+        /// eviction/admission counters are what the round-9 memory measurement (§4.4's
+        /// accumulated-eviction requirement) reads. They are the same quantities the
+        /// round-8 instrumented prototype reported; keeping them here means the
+        /// shipped table's behaviour is checkable rather than only the prototype's.
+        ///
+        /// Cost: one integer increment per operation, on paths that already hold the
+        /// lock. They are never read on a hot path by product code.
+        public struct Statistics: Equatable {
+            public var hits = 0
+            public var misses = 0
+            public var insertions = 0
+            public var evictionSorts = 0
+            public var entriesEvicted = 0
+            public var admissionsRejected = 0
+            /// `hits + misses`; named because the round-8 measurements used it.
+            public var acquisitions: Int { hits + misses }
+        }
+
+        private var stats = Statistics()
+
+        public func statistics() -> Statistics {
+            lock.lock()
+            defer { lock.unlock() }
+            return stats
+        }
+
+        /// The matches for `key`: the stored value on a byte-exact hit in the current
+        /// generation, otherwise `produce()`'s result, stored if it fits the budget.
+        ///
+        /// `produce` runs OUTSIDE the lock, exactly as `RenderedSourceCache.rendered`
+        /// does: it drives DataDetectors over the run text, and holding the lock
+        /// across it would serialize independent searches. Concurrent misses on one
+        /// key may detect it twice; both results are the same pure value and the last
+        /// insert wins — benign. The generation is re-checked *after* `produce`
+        /// returns, so a locale change during detection drops the result instead of
+        /// storing it under a dead generation.
+        public func matches(forKey key: MatchKey,
+                            produce: () -> [(range: NSRange, url: URL)]) -> [(range: NSRange, url: URL)] {
+            lock.lock()
+            tick &+= 1
+            let stamp = tick
+            let currentGeneration = generation
+            if let node = table[key], node.generation == currentGeneration {
+                var refreshed = node
+                refreshed.lastUse = stamp
+                table[key] = refreshed
+                stats.hits += 1
+                lock.unlock()
+                return node.matches
+            }
+            stats.misses += 1
+            lock.unlock()
+
+            let produced = produce()
+
+            let cost = Self.cost(keyBytes: key.bytes.count, matches: produced)
+            lock.lock()
+            defer { lock.unlock() }
+            guard generation == currentGeneration else { return produced }
+            if cost <= byteBudget {
+                if let replaced = table[key] {
+                    estimatedBytes -= replaced.cost
+                }
+                tick &+= 1
+                table[key] = Node(matches: produced, cost: cost, lastUse: tick, generation: currentGeneration)
+                estimatedBytes += cost
+                stats.insertions += 1
+                if estimatedBytes > byteBudget {
+                    evictLocked()
+                }
+            } else {
+                stats.admissionsRejected += 1
+            }
+            return produced
+        }
+
+        /// Drops every entry (budget, generation and counters unchanged). Benchmarks
+        /// and the oracle use fresh instances instead; this exists for diagnostics and
+        /// pins, mirroring `RenderedSourceCache.removeAll()`.
+        public func removeAll() {
+            lock.lock()
+            table.removeAll()
+            estimatedBytes = 0
+            lock.unlock()
+        }
+
+        /// Batch LRU: evict least-recently-used entries until at or under budget.
+        /// Inherits `RenderedSourceCache`'s honest cost note: eviction stops exactly
+        /// AT the budget with no low-water margin, so a table sitting at budget pays a
+        /// full O(N log N) sort under the lock on every subsequent insert. Round 8
+        /// measured that churn directly on a table of this shape — 0.25 MiB budget
+        /// cost +842.257ms over 40,117 in-lock sorts — which is why `byteBudget` must
+        /// not be lowered in production and why a low-water margin is left out of this
+        /// round rather than quietly changing eviction semantics.
+        private func evictLocked() {
+            guard estimatedBytes > byteBudget else { return }
+            stats.evictionSorts += 1
+            let ordered = table.sorted { $0.value.lastUse < $1.value.lastUse }
+            for (key, node) in ordered {
+                guard estimatedBytes > byteBudget else { break }
+                table.removeValue(forKey: key)
+                estimatedBytes -= node.cost
+                stats.entriesEvicted += 1
+            }
+        }
     }
 
-    /// - Parameter memoizeLinkDetection: set false to bypass the per-parse memo.
-    ///   Both settings must produce byte-identical blocks — that equivalence is
-    ///   the oracle this change is judged by, so the switch exists to make the two
-    ///   paths comparable in tests rather than to offer a product mode. The test
-    ///   compares UTF-8 bytes field by field, because `String ==` is canonical
-    ///   equality and would be weaker than the byte-exact key it is judging.
+    /// - Parameter memoizeLinkDetection: set false to bypass the memo entirely.
+    ///   Both settings must produce byte-identical blocks — that equivalence is the
+    ///   oracle this change is judged by, so the switch exists to make the two paths
+    ///   comparable in tests rather than to offer a product mode. The test compares
+    ///   UTF-8 bytes field by field, because `String ==` is canonical equality and
+    ///   would be weaker than the byte-exact key it is judging.
+    /// - Parameter linkMemo: which table to memoize into. Defaults to the
+    ///   process-wide `.shared`; the oracle and benchmarks inject a fresh instance to
+    ///   observe a cold table, and inject a small `byteBudget` to force eviction.
+    ///   This is an injection point with a default, not a global mode flag — the same
+    ///   shape as `ConversationSearch.init(renderedCache:)`.
     public static func parse(_ source: String, documentLinks: Bool = false,
-                             memoizeLinkDetection: Bool = true) -> [ReplyBlock] {
+                             memoizeLinkDetection: Bool = true,
+                             linkMemo: LinkMatchMemo = .shared) -> [ReplyBlock] {
         blocks(Document(parsing: ReplyMath.normalizeDelimiters(source)), documentLinks: documentLinks,
-               memo: memoizeLinkDetection ? LinkMatchMemo() : nil)
+               memo: memoizeLinkDetection ? linkMemo : nil)
     }
 
     private static func blocks(_ parent: Markup, documentLinks: Bool, listDepth: Int = 0,
@@ -148,8 +360,9 @@ public enum ReplyDocument {
         parent.children.flatMap { blocks(from: $0, documentLinks: documentLinks, listDepth: listDepth, memo: memo) }
     }
 
-    public static func blocks(from node: Markup, documentLinks: Bool = false) -> [ReplyBlock] {
-        blocks(from: node, documentLinks: documentLinks, listDepth: 0, memo: LinkMatchMemo())
+    public static func blocks(from node: Markup, documentLinks: Bool = false,
+                              linkMemo: LinkMatchMemo = .shared) -> [ReplyBlock] {
+        blocks(from: node, documentLinks: documentLinks, listDepth: 0, memo: linkMemo)
     }
 
     private static func blocks(from node: Markup, documentLinks: Bool, listDepth: Int,
@@ -201,12 +414,8 @@ public enum ReplyDocument {
 #endif
 
     private static func linkMatches(in text: String, memo: LinkMatchMemo?) -> [(range: NSRange, url: URL)] {
-        guard let memo = memo else { return detectLinkMatches(in: text) }
-        let key = Array(text.utf8)
-        if let hit = memo.table[key] { return hit }
-        let detected = detectLinkMatches(in: text)
-        memo.table[key] = detected
-        return detected
+        guard let memo else { return detectLinkMatches(in: text) }
+        return memo.matches(forKey: LinkMatchMemo.MatchKey(Array(text.utf8))) { detectLinkMatches(in: text) }
     }
 
     private static func detectLinkMatches(in text: String) -> [(range: NSRange, url: URL)] {

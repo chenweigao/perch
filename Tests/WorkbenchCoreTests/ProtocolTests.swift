@@ -5,6 +5,15 @@ import WorkbenchCore
 struct ProtocolTests {
     static func main() async throws {
         setbuf(stdout, nil)
+        // Mutation-receipt harness (round 9). The RED-first receipts for the process-wide memo oracle have
+        // to be attributable to THAT oracle, not to whichever earlier check happens to abort first — a
+        // mutation that trips `ReplyStreamParserTests` proves the suite covers it, not that the oracle
+        // does. Setting WORKBENCH_ONLY=global-link-memo runs the oracle alone. Test-only: no product code
+        // reads this variable, and with it unset the full suite runs exactly as before (116 PASS).
+        if ProcessInfo.processInfo.environment["WORKBENCH_ONLY"] == "global-link-memo" {
+            try checkGlobalLinkMemoEquivalence()
+            return
+        }
         switch ProcessInfo.processInfo.environment["WORKBENCH_BENCH"] {
         case "1":
             try benchPresentationUpdate()
@@ -99,6 +108,7 @@ struct ProtocolTests {
         checkReplyDocument()
         checkLinkScanContiguousUTF16()
         try checkLinkMemoEquivalence()
+        try checkGlobalLinkMemoEquivalence()
         checkNormalizeDelimitersByteGuard()
         checkSplitInlineByteGuard()
         checkReplyMath()
