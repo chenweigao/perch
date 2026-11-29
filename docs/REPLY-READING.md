@@ -23,8 +23,9 @@ following content; the first block has no leading space. Section spacing carries
 the hierarchy without large, heavy titles. List markers use regular weight.
 Inline code is set at 0.875 em in monospace on an opaque neutral chip
 (`WorkbenchTheme.inlineCodeTintNS`), so paths and hashes read as chips in prose.
-Fenced code retains its separate container; table rules use 12% (header) and
-10% (rows) opacity. Body paragraphs have 16 pt
+Fenced code retains its separate container, set apart by its fill alone (no
+outline or banner rule since 2026-11-29). Tables draw only the header rule (12%)
+and a closing rule (10%); a thematic break is a short centered stroke. Body paragraphs have 16 pt
 between them; paragraphs within a list item or quote have 8 pt. Compact block
 transitions, such as a paragraph followed by a nested list, have 4 pt of space.
 List items sit a uniform 6 pt apart (`ReplyStyle.ListLayout.itemSpacing`). Nested list

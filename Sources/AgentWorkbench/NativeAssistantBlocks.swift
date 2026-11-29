@@ -322,9 +322,11 @@ private final class NativeTextBlockView: NativeAssistantBlockView {
 
 private final class NativeRuleBlockView: NativeAssistantBlockView {
     override func contentHeight(width: CGFloat) -> CGFloat { ReplyStyle.Rule.height }
+    /// A short centered stroke, like the SwiftUI rule (`ReplyStyle.Rule`).
     override func draw(_ dirtyRect: NSRect) {
         NSColor.labelColor.withAlphaComponent(ReplyStyle.Rule.opacity).setFill()
-        dirtyRect.intersection(bounds).fill()
+        let width = min(ReplyStyle.Rule.width, bounds.width)
+        CGRect(x: ((bounds.width - width) / 2).rounded(), y: 0, width: width, height: bounds.height).fill()
     }
 }
 
@@ -447,10 +449,10 @@ private final class NativeCodeCardView: NativeAssistantBlockView {
     required init(links: SelectableReplyText.Coordinator) {
         copy = NSHostingView(rootView: BlockControls(content: ReplyCopyButton(text: "", label: "复制代码", prominent: true)))
         super.init(links: links)
-        // DSH banner: the language label is monospace 11 in primary ink.
+        // DSH banner: the language label is monospace 11, in quiet ink like the
+        // SwiftUI card's: a caption over the code, not a heading.
         label.font = .monospacedSystemFont(ofSize: ReplyStyle.Code.labelSize, weight: .regular)
-        // DSH's infostring reads at full label strength.
-        label.textColor = .labelColor
+        label.textColor = WorkbenchTheme.quietNS
         label.lineBreakMode = .byTruncatingTail
         copy.identifier = NSUserInterfaceItemIdentifier("reply-code-copy")
         copy.sizingOptions = []
@@ -568,19 +570,15 @@ private final class NativeCodeCardView: NativeAssistantBlockView {
         let card = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
         WorkbenchTheme.replySurfaceNS.setFill()
         card.fill()
-        // DSH banner strip: the card's own surface in light, a lighter
-        // strip in dark; clipped to the card's rounded corners.
+        // DSH banner strip: the card's own surface in light, a lighter strip
+        // in dark; clipped to the card's rounded corners. Neither a rule under
+        // the banner nor an outline: the fills alone carry the card (SwiftUI
+        // `ReplyCode` draws the same).
         NSGraphicsContext.saveGraphicsState()
         card.setClip()
         WorkbenchTheme.replyBannerNS.setFill()
         NSBezierPath.fill(CGRect(x: 0, y: 0, width: bounds.width, height: ReplyStyle.Code.headerHeight))
-        WorkbenchTheme.codeHeaderDividerNS.setFill()
-        NSBezierPath.fill(CGRect(x: 0, y: ReplyStyle.Code.headerHeight - 0.5, width: bounds.width, height: 0.5))
         NSGraphicsContext.restoreGraphicsState()
-        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, radius - 0.5), yRadius: max(0, radius - 0.5))
-        border.lineWidth = 1
-        WorkbenchTheme.Stroke.hairlineNS.setStroke()
-        border.stroke()
     }
 }
 

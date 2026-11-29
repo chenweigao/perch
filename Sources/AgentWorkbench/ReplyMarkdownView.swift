@@ -161,10 +161,13 @@ enum ReplyStyle {
         static let barWidth: CGFloat = 2
         static let barOpacity: Double = 0.28
     }
-    /// Section rules: a hairline with 32 pt margins (block spacing), DSH-style.
+    /// Section rules keep DSH's 32 pt margins (block spacing) but no longer span
+    /// the column (2026-11-29, after MailX): a short centered stroke marks the
+    /// break without drawing a line across the page.
     enum Rule {
         static let height: CGFloat = 0.5
-        static let opacity: Double = 0.12
+        static let width: CGFloat = 48
+        static let opacity: Double = 0.30
     }
     /// Table cells and rules; horizontal cell padding lives in `tableGeometry`.
     enum Table {
@@ -174,9 +177,12 @@ enum ReplyStyle {
         static let cellVerticalPadding: CGFloat = 10
         /// Cell text on the table line (22 pt at the default secondary size).
         static var cellLineHeight: CGFloat { ReplyStyle.scale.secondary + 9 }
-        /// The rule under the header reads stronger than the rules between rows.
+        /// A three-line table (2026-11-29): one rule under the header and one
+        /// closing the table; rows between them are set apart by their padding.
+        /// The 1 pt slots between rows stay in the layout, undrawn, so heights
+        /// and the column arithmetic are unchanged.
         static let headerRuleOpacity: Double = 0.12
-        static let rowRuleOpacity: Double = 0.10
+        static let closingRuleOpacity: Double = 0.10
     }
 }
 
@@ -637,7 +643,8 @@ private struct ReplyBlockContent: View, Equatable {
             ReplyAlertBlock(kind: kind, blocks: blocks, coalescesParagraphs: coalescesParagraphs)
         case .table(let headers, let rows, let alignments):
             ReplyTable(headers: headers, rows: rows, alignments: alignments)
-        case .rule: Rectangle().fill(.primary.opacity(ReplyStyle.Rule.opacity)).frame(height: ReplyStyle.Rule.height)
+        case .rule: Rectangle().fill(.primary.opacity(ReplyStyle.Rule.opacity))
+            .frame(width: ReplyStyle.Rule.width, height: ReplyStyle.Rule.height).frame(maxWidth: .infinity)
         }
     }
 }
@@ -2201,17 +2208,15 @@ struct ReplyCode: View {
                 // slot stays empty when the fence carries none.
                 if !language.isEmpty {
                     Text(language).font(.system(size: ReplyStyle.Code.labelSize, design: .monospaced))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(WorkbenchTheme.quiet)
                 }
                 Spacer()
                 ReplyCopyButton(text: source, label: "复制代码", prominent: true)
             }.padding(.horizontal, ReplyStyle.Code.headerHorizontalPadding).padding(.vertical, ReplyStyle.Code.headerVerticalPadding)
-                // DSH banner strip: the card's surface in light, lighter in dark.
+                // DSH banner strip: the card's surface in light, lighter in dark;
+                // the change of tone, not a rule, ends it.
                 .background(Color(nsColor: WorkbenchTheme.replyBannerNS),
                             in: UnevenRoundedRectangle(topLeadingRadius: ReplyStyle.Code.cornerRadius, topTrailingRadius: ReplyStyle.Code.cornerRadius))
-                .overlay(alignment: .bottom) {
-                    Color(nsColor: WorkbenchTheme.codeHeaderDividerNS).frame(height: 0.5)
-                }
             ReplyCodeBody(source: source, language: language)
                 .overlay(alignment: .bottomTrailing) {
                     if hovered && lineCount > 8 {
@@ -2221,7 +2226,6 @@ struct ReplyCode: View {
                     }
                 }
         }.background(ReplyStyle.paper, in: RoundedRectangle(cornerRadius: ReplyStyle.Code.cornerRadius))
-            .overlay(RoundedRectangle(cornerRadius: ReplyStyle.Code.cornerRadius).strokeBorder(WorkbenchTheme.Stroke.hairline, lineWidth: 1))
             .onHover { hovered = $0 }
     }
 }
@@ -2305,23 +2309,23 @@ private struct ReplyTable: View {
     }
 
     /// Header cells first, then one separator and one row of cells per data row,
-    /// closing with the trailing row rule: the order `ReplyTableLayout` walks.
-    /// The first separator is the header rule (DSH: th border-bottom l3, td l2,
-    /// the last row included).
+    /// closing with the trailing rule: the order `ReplyTableLayout` walks. Only
+    /// the header rule and the closing rule are drawn (`ReplyStyle.Table`); the
+    /// separators between rows keep their 1 pt slot, undrawn.
     @ViewBuilder private var cells: some View {
         ForEach(Array(headers.indices), id: \.self) { column in
             cell(headers[column], column: column, header: true)
         }
         ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
             Rectangle()
-                .fill(.primary.opacity(index == 0 ? ReplyStyle.Table.headerRuleOpacity : ReplyStyle.Table.rowRuleOpacity))
+                .fill(.primary.opacity(index == 0 ? ReplyStyle.Table.headerRuleOpacity : 0))
                 .frame(height: 1)
             ForEach(Array(headers.indices), id: \.self) { column in
                 cell(column < row.count ? row[column] : [], column: column, header: false)
             }
         }
         Rectangle()
-            .fill(.primary.opacity(rows.isEmpty ? ReplyStyle.Table.headerRuleOpacity : ReplyStyle.Table.rowRuleOpacity))
+            .fill(.primary.opacity(rows.isEmpty ? ReplyStyle.Table.headerRuleOpacity : ReplyStyle.Table.closingRuleOpacity))
             .frame(height: 1)
     }
 
@@ -2462,9 +2466,10 @@ struct TranscriptTableGrid: NSViewRepresentable {
             _ = measure(width: bounds.width, place: true)
             needsDisplay = true
         }
+        /// The header rule and the closing rule; the slots between rows stay undrawn.
         override func draw(_ dirtyRect: NSRect) {
-            for (row, y) in rules.enumerated() {
-                NSColor.labelColor.withAlphaComponent(row == 0 ? ReplyStyle.Table.headerRuleOpacity : ReplyStyle.Table.rowRuleOpacity).setFill()
+            for (row, y) in rules.enumerated() where row == 0 || row == rules.count - 1 {
+                NSColor.labelColor.withAlphaComponent(row == 0 ? ReplyStyle.Table.headerRuleOpacity : ReplyStyle.Table.closingRuleOpacity).setFill()
                 CGRect(x: 0, y: y, width: bounds.width, height: 1).fill()
             }
         }

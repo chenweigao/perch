@@ -20,7 +20,10 @@ to light.
   Fills, strokes and elevation are independent light/dark tokens
   (`WorkbenchTheme.Fill` / `Stroke` / `Elevation`), never one alpha shared by both
   appearances. The sidebar has no separate glass card, outline, or shadow in the
-  wide layout; its selection is a flat neutral wash (Qoder alignment, 2026-11-11).
+  wide layout. Its selection is a solid ink fill in 厚重 (`WorkbenchTheme.Selection`,
+  after MailX; user direction of 2026-11-29) and a flat neutral wash in 轻盈 (Qoder
+  alignment, 2026-11-11). Reply cards (code, Mermaid, tool details) carry no
+  outline; their fill alone sets them apart.
   In the grounded style its two ends are anchor cards (`SidebarAnchorCard`):
   新建会话 at the top, the machine card at the foot.
 - The opaque workspace sheet floats below the toolbar. The full-height inspector

@@ -88,22 +88,59 @@ enum SidebarMetrics {
 }
 
 /// The highlight behind every sidebar row and header control: one shape and one
-/// fade. Qoder-style, the selection is a flat neutral wash on the window glass
-/// (no card, hairline or shadow); hover is the same wash at half strength.
+/// fade. Qoder-style, hover is a flat neutral wash on the window glass (no card,
+/// hairline or shadow). The selection is the same wash at full strength, or, in
+/// the grounded surface style, the solid ink fill (`WorkbenchTheme.Selection`).
 struct SidebarHighlight: View {
     var selected = false
     var hovered = false
     var pressed = false
+    /// Draw the selection as the ink fill instead of the wash.
+    var ink = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: SidebarMetrics.cornerRadius, style: .continuous)
-        let wash = SidebarMetrics.cardOpacity(selected: selected, hovered: hovered, pressed: pressed)
-        let animation: Animation? = reduceMotion ? nil : .easeOut(duration: SidebarMetrics.highlightDuration)
-        shape.fill(WorkbenchTheme.Fill.selected.opacity(wash))
-            .overlay(shape.fill(pressed ? WorkbenchTheme.Fill.hover : .clear))
-            .animation(animation, value: wash)
-            .animation(animation, value: pressed)
+        if selected && ink {
+            // The fill switches at once, so its inverted label never sits on a
+            // half-drawn fill; a press shades it from within.
+            shape.fill(WorkbenchTheme.Selection.fill)
+                .overlay(shape.fill(pressed ? WorkbenchTheme.Selection.pressed : .clear))
+                .transaction { $0.animation = nil }
+                .transition(.identity)
+        } else {
+            let wash = SidebarMetrics.cardOpacity(selected: selected, hovered: hovered, pressed: pressed)
+            let animation: Animation? = reduceMotion ? nil : .easeOut(duration: SidebarMetrics.highlightDuration)
+            shape.fill(WorkbenchTheme.Fill.selected.opacity(wash))
+                .overlay(shape.fill(pressed ? WorkbenchTheme.Fill.hover : .clear))
+                .animation(animation, value: wash)
+                .animation(animation, value: pressed)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// Set by the sidebar shell from Settings › 界面 › 界面质感: grounded draws the
+    /// selected row as the ink fill, airy as the wash. Menus opened from the
+    /// sidebar turn it off.
+    @Entry var sidebarInkSelection = false
+    /// True inside a row drawn on the ink fill, so its label takes the fill's ink.
+    @Entry var sidebarRowInked = false
+}
+
+/// A sidebar label's ink: `WorkbenchTheme.ink`, or the selection's ink on an
+/// ink-filled row. Hierarchical styles beneath it (`.secondary`, `.tertiary`)
+/// follow it.
+struct SidebarRowInk: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        environment.sidebarRowInked ? WorkbenchTheme.Selection.ink : WorkbenchTheme.ink
+    }
+}
+
+/// The orange attention count, retuned on an ink-filled row.
+struct SidebarRowAttention: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        environment.sidebarRowInked ? WorkbenchTheme.Selection.attention : WorkbenchTheme.Status.attention
     }
 }
 

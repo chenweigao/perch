@@ -35,6 +35,11 @@ struct SessionRowChrome<Indicator: View>: View {
     /// The title's available width, to tell whether the row truncates it.
     @State private var titleWidth: CGFloat = 0
     @Environment(\.locale) private var locale
+    @Environment(\.sidebarInkSelection) private var inkSelection
+
+    /// Grounded: the selected sidebar row is the ink fill and everything on it
+    /// reads on that fill. Only the sidebar's compact rows are ever selected.
+    private var inked: Bool { selected && inkSelection && compact }
 
     private var trailingWidth: CGFloat { compact ? (running ? 0 : 36) : (hostName == nil ? 0 : 28) }
     private var rowHeight: CGFloat {
@@ -48,7 +53,8 @@ struct SessionRowChrome<Indicator: View>: View {
             if compact { conversationRow }
             else { standardRow }
         }
-        .background { SidebarHighlight(selected: selected, hovered: hovered, pressed: pressed) }
+        .environment(\.sidebarRowInked, inked)
+        .background { SidebarHighlight(selected: selected, hovered: hovered, pressed: pressed, ink: inked) }
         .contentShape(Rectangle())
         .onDisappear {
             previewTask?.cancel()
@@ -116,7 +122,8 @@ struct SessionRowChrome<Indicator: View>: View {
                 onOpen()
             } label: {
                 Text(title).font(.system(size: SidebarMetrics.titleSize, weight: unread ? .semibold : .regular))
-                    .foregroundStyle(selected || unread ? WorkbenchTheme.ink
+                    .foregroundStyle(inked ? WorkbenchTheme.Selection.ink
+                                     : selected || unread ? WorkbenchTheme.ink
                                      : WorkbenchTheme.ink.opacity(SidebarMetrics.idleTitleOpacity))
                     .lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -143,7 +150,7 @@ struct SessionRowChrome<Indicator: View>: View {
                                       updatedAt > 0 ? SessionTime.label(since: updatedAt, waiting: false) : nil].compactMap { $0 } + groups).joined(separator: " · "))
                 .overlay(alignment: .trailing) {
                     if archiveShown, let onArchive {
-                        SessionQuickArchiveButton(label: L("归档会话")) {
+                        SessionQuickArchiveButton(label: L("归档会话"), inverted: inked) {
                             dismissPreview()
                             onArchive()
                         }
@@ -160,6 +167,7 @@ struct SessionRowChrome<Indicator: View>: View {
                 if !actionsShown { statusMark }
                 if let actions {
                     SessionActionsButton(visible: actionsShown, locale: locale, label: L("会话操作"), actions: actions,
+                        inverted: inked,
                         willOpen: {
                             dismissPreview()
                             showActionsMenu = true
@@ -176,24 +184,25 @@ struct SessionRowChrome<Indicator: View>: View {
 
     @ViewBuilder private var statusMark: some View {
         if running {
-            ConversationBusyIndicator().help("运行中").accessibilityIdentifier("sidebar.running")
+            ConversationBusyIndicator(ink: inked ? WorkbenchTheme.Selection.quietNS : WorkbenchTheme.quietNS)
+                .help("运行中").accessibilityIdentifier("sidebar.running")
                 .frame(width: 18, height: 18)
         } else if offline {
             Image(systemName: "wifi.slash").font(.system(size: WorkbenchTheme.Typography.caption))
-                .foregroundStyle(WorkbenchTheme.quiet).help("离线 · 状态未同步")
+                .foregroundStyle(inked ? WorkbenchTheme.Selection.quiet : WorkbenchTheme.quiet).help("离线 · 状态未同步")
                 .accessibilityHidden(true)
         } else if failed {
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.system(size: 11))
-                .foregroundStyle(WorkbenchTheme.Status.danger)
+                .foregroundStyle(inked ? WorkbenchTheme.Selection.danger : WorkbenchTheme.Status.danger)
                 .help(detail ?? L("运行出错"))
                 .accessibilityHidden(true)
         } else if waiting {
-            Circle().fill(WorkbenchTheme.Status.attention).frame(width: 6, height: 6)
+            Circle().fill(inked ? WorkbenchTheme.Selection.attention : WorkbenchTheme.Status.attention).frame(width: 6, height: 6)
                 .help(detail ?? L("等你处理"))
                 .accessibilityHidden(true)
         } else if unread {
-            Circle().fill(WorkbenchTheme.Status.unread).frame(width: 6, height: 6)
+            Circle().fill(inked ? WorkbenchTheme.Selection.unread : WorkbenchTheme.Status.unread).frame(width: 6, height: 6)
                 .help("有未读结果")
                 .accessibilityHidden(true)
         }
@@ -419,6 +428,8 @@ private struct SessionActionsButton: View {
     let locale: Locale
     let label: String
     let actions: AnyView
+    /// On the ink-filled selection: the selection's glyph tones.
+    var inverted = false
     let willOpen: () -> Void
     let didClose: () -> Void
     @State private var anchor = SessionActionsMenuAnchor()
@@ -436,9 +447,9 @@ private struct SessionActionsButton: View {
             // menu) adds a faint fill, so it never reads as a second layer.
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(pointing || menuOpen ? WorkbenchTheme.ink : WorkbenchTheme.quiet)
+                .foregroundStyle(SessionRowGlyph.tone(active: pointing || menuOpen, inverted: inverted))
                 .frame(width: SidebarMetrics.actionSize, height: SidebarMetrics.actionSize)
-                .background(WorkbenchTheme.Fill.hover.opacity(pointing || menuOpen ? 1 : 0),
+                .background(SessionRowGlyph.fill(inverted: inverted).opacity(pointing || menuOpen ? 1 : 0),
                             in: RoundedRectangle(cornerRadius: WorkbenchTheme.Radius.chip, style: .continuous))
                 .contentShape(Rectangle())
         }
@@ -452,12 +463,26 @@ private struct SessionActionsButton: View {
     }
 }
 
+/// Tones of the row's hover glyphs (⋯, archive): quiet until pointed at, then
+/// ink over a faint fill; on the ink-filled selection, the selection's tones.
+private enum SessionRowGlyph {
+    static func tone(active: Bool, inverted: Bool) -> Color {
+        inverted ? (active ? WorkbenchTheme.Selection.ink : WorkbenchTheme.Selection.quiet)
+                 : (active ? WorkbenchTheme.ink : WorkbenchTheme.quiet)
+    }
+    static func fill(inverted: Bool) -> Color {
+        inverted ? WorkbenchTheme.Selection.hover : WorkbenchTheme.Fill.hover
+    }
+}
+
 /// One-click archive beside ⋯ while the row is hovered (Codex, Qoder). It
 /// draws like ⋯ — a bare glyph, a faint fill only under the pointer — and sits
 /// over the title's faded end. The hover buttons removed on 2026-11-02 covered
 /// the title on a `.regularMaterial` chip that let the wallpaper through.
 private struct SessionQuickArchiveButton: View {
     let label: String
+    /// On the ink-filled selection: the selection's glyph tones.
+    var inverted = false
     let action: () -> Void
     @State private var pointing = false
 
@@ -465,9 +490,9 @@ private struct SessionQuickArchiveButton: View {
         Button(action: action) {
             Image(systemName: "archivebox")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(pointing ? WorkbenchTheme.ink : WorkbenchTheme.quiet)
+                .foregroundStyle(SessionRowGlyph.tone(active: pointing, inverted: inverted))
                 .frame(width: SidebarMetrics.actionSize, height: SidebarMetrics.actionSize)
-                .background(WorkbenchTheme.Fill.hover.opacity(pointing ? 1 : 0),
+                .background(SessionRowGlyph.fill(inverted: inverted).opacity(pointing ? 1 : 0),
                             in: RoundedRectangle(cornerRadius: WorkbenchTheme.Radius.chip, style: .continuous))
                 .contentShape(Rectangle())
         }

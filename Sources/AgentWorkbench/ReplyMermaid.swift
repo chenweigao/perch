@@ -425,7 +425,7 @@ struct ReplyMermaid: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("mermaid").font(.system(size: ReplyStyle.Code.labelSize, design: .monospaced)) // l10n-ignore
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(WorkbenchTheme.quiet)
                 Spacer()
                 Button { self.showsSource = !showsSource } label: {
                     Image(systemName: showsSource ? "flowchart" : "chevron.left.forwardslash.chevron.right")
@@ -442,12 +442,9 @@ struct ReplyMermaid: View {
             .padding(.vertical, ReplyStyle.Code.headerVerticalPadding)
             .background(Color(nsColor: WorkbenchTheme.replyBannerNS),
                         in: UnevenRoundedRectangle(topLeadingRadius: ReplyStyle.Code.cornerRadius, topTrailingRadius: ReplyStyle.Code.cornerRadius))
-            .overlay(alignment: .bottom) {
-                Color(nsColor: WorkbenchTheme.codeHeaderDividerNS).frame(height: 0.5)
-            }
             content()
         }
+        // Like the code card: the surface alone sets the card apart, no outline.
         .background(ReplyStyle.paper, in: RoundedRectangle(cornerRadius: ReplyStyle.Code.cornerRadius))
-        .overlay(RoundedRectangle(cornerRadius: ReplyStyle.Code.cornerRadius).strokeBorder(WorkbenchTheme.Stroke.hairline, lineWidth: 1))
     }
 }
