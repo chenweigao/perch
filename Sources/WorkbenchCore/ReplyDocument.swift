@@ -147,6 +147,31 @@ public enum ReplyDocument {
         /// limit — see `cost`).
         public let byteBudget: Int
 
+        /// Eviction stops here rather than at `byteBudget`, leaving headroom so that one
+        /// sort buys many subsequent inserts instead of exactly one.
+        ///
+        /// Without this margin a table that reaches its budget parks a few bytes under it,
+        /// so *every* following insert crosses the line again and pays a full O(N log N)
+        /// sort of the whole table under the lock to evict a single entry. Round 9 measured
+        /// that steady state directly: **42.157ms per insert** at ~548,000 entries, one sort
+        /// and one eviction per insert, `estimated_bytes` pinned permanently at 32 bytes under
+        /// a 32 MiB budget, and a fill loop targeting exactly the budget never terminating.
+        /// One real cold search with the table at the line cost **17,453.914ms** against
+        /// **837.240ms** for the same search on an empty table — an excess of 16,616.674ms,
+        /// about 344x the round-9 acceptance threshold of 48.2865ms, which is why that round
+        /// was deferred despite passing all five of its A/B criteria.
+        ///
+        /// The shape was inherited from `RenderedSourceCache`, which has the same missing
+        /// margin. **This round changes only `LinkMatchMemo`**, so the product now has two
+        /// eviction policies; that inconsistency is recorded as a deferral cost rather than
+        /// quietly left undiscovered.
+        ///
+        /// Only the **stop** condition uses this value. The **trigger** remains
+        /// `estimatedBytes > byteBudget`, so the usable cache is not shrunk — lowering the
+        /// trigger would be a budget reduction, which round 8 ruled out and which would
+        /// invalidate the amortisation arithmetic this margin is based on.
+        public let lowWaterBytes: Int
+
         private struct Node {
             let matches: [(range: NSRange, url: URL)]
             let cost: Int
@@ -195,8 +220,26 @@ public enum ReplyDocument {
         private var generation = 0
         private var localeObserver: NSObjectProtocol?
 
-        public init(byteBudget: Int = 32 * 1024 * 1024) {
+        /// - Parameters:
+        ///   - byteBudget: the hard ceiling; eviction is *triggered* above it, unchanged.
+        ///   - lowWaterRatio: eviction *stops* at `byteBudget * lowWaterRatio`. Defaults to
+        ///     0.9, which round 10's pre-registered arithmetic picked before measuring: the
+        ///     measured constants (42.157ms per sort, 10,676 inserts per cold search,
+        ///     62.050 bytes per entry, 48.2865ms threshold) put the mathematical minimum
+        ///     margin at ~1.73% of budget, and 10% gives a 5.80x safety factor while keeping
+        ///     the per-cycle eviction volume at ~54,077 entries rather than the ~108,153 a
+        ///     20% margin would drop. `1.0` reproduces the pre-margin behaviour exactly, so
+        ///     tests and A/B arms can select either policy through this one parameter.
+        ///
+        ///     Out-of-range ratios are **clamped, not trapped**: a `precondition` failure
+        ///     aborts the whole check suite (rc=132) instead of reporting one failure, which
+        ///     round 7 hit, so an unusable ratio is brought into `[0, 1]` and the effective
+        ///     result is observable through `lowWaterBytes`. Clamping is handling, not
+        ///     refusal, and is described as such.
+        public init(byteBudget: Int = 32 * 1024 * 1024, lowWaterRatio: Double = 0.9) {
             self.byteBudget = byteBudget
+            let clamped = min(1.0, max(0.0, lowWaterRatio.isFinite ? lowWaterRatio : 1.0))
+            self.lowWaterBytes = min(byteBudget, max(0, Int(Double(byteBudget) * clamped)))
             localeObserver = NotificationCenter.default.addObserver(
                 forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil
             ) { [weak self] _ in
@@ -329,7 +372,12 @@ public enum ReplyDocument {
             stats.evictionSorts += 1
             let ordered = table.sorted { $0.value.lastUse < $1.value.lastUse }
             for (key, node) in ordered {
-                guard estimatedBytes > byteBudget else { break }
+                // Round 10: stop at the low-water mark, not at the budget. This is the ONLY
+                // behavioural change in this round. The `guard` above (the trigger) still
+                // tests `byteBudget`, so the table is still allowed to fill to its ceiling
+                // and the usable cache is unchanged; what changes is that one sort now buys
+                // `byteBudget - lowWaterBytes` worth of headroom instead of one entry's worth.
+                guard estimatedBytes > lowWaterBytes else { break }
                 table.removeValue(forKey: key)
                 estimatedBytes -= node.cost
                 stats.entriesEvicted += 1

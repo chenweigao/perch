@@ -338,6 +338,86 @@ func checkGlobalLinkMemoEquivalence() throws {
     expect(lru.estimatedByteCount == 176,
            "O4: after overflowing a 260-byte budget the estimate is \(lru.estimatedByteCount); LRU expects 176 (the least-recently-used big entry gone), FIFO would give 208 — the hit path's lastUse refresh is not behaving as an LRU")
 
+
+    // MARK: O6 — the low-water margin (round 10). Four relations, each of which FAILS on the
+    // pre-margin implementation, so the margin is covered rather than merely present.
+    //
+    // WHY NEW TESTS WERE NEEDED INSTEAD OF REUSING O4/W3. Both existing eviction tests were
+    // run before and after the change and the whole suite was byte-identical — 116 PASS / 0 FAIL /
+    // 1 SKIP and an unchanged PASS line reading "eviction 39 sorts / 39 entries". That is NOT
+    // evidence the change is safe; it is evidence the change was UNCOVERED. At `byteBudget: 400`
+    // the low-water mark is 360, and evicting a single entry already lands below it, so both
+    // policies take the same path and evict the same one entry. The margin is only observable
+    // when one eviction is NOT enough to reach the mark, which needs entries small relative to
+    // the margin — as they are in production (62-byte entries against a 3.35 MB margin).
+    // Every budget below is chosen so that one eviction provably cannot reach the mark.
+    //
+    // Costs use the implementation's own model: keyBytes + 64 per match, so a 60-byte key with an
+    // EMPTY value costs exactly 60.
+
+    /// A key of exactly `n` UTF-8 bytes, so cost == n when the value has no matches.
+    func sizedKey(_ n: Int, _ tag: Int) -> ReplyDocument.LinkMatchMemo.MatchKey {
+        var bytes = Array("\(tag)-".utf8)
+        while bytes.count < n { bytes.append(0x6b) }
+        return .init(Array(bytes.prefix(n)))
+    }
+    let noMatches: [(range: NSRange, url: URL)] = []
+
+    // O6a: one sort must evict MORE THAN ONE entry when the margin requires it.
+    // budget 1000, ratio 0.9 -> lowWater 900. Sixteen 60-byte entries = 960 (no eviction).
+    // The 17th makes 1020 > 1000, so eviction fires and must reach <= 900, which needs TWO
+    // entries (1020 - 120 = 900). The pre-margin code stops at <= 1000 after ONE (960).
+    let margin = ReplyDocument.LinkMatchMemo(byteBudget: 1000, lowWaterRatio: 0.9)
+    expect(margin.lowWaterBytes == 900,
+           "O6a: lowWaterBytes is \(margin.lowWaterBytes), expected 900 for a 1000-byte budget at ratio 0.9")
+    for i in 0..<17 { _ = margin.matches(forKey: sizedKey(60, i)) { noMatches } }
+    let marginStats = margin.statistics()
+    expect(marginStats.evictionSorts == 1,
+           "O6a: evictionSorts is \(marginStats.evictionSorts), expected exactly 1 for the 17th insert")
+    expect(marginStats.entriesEvicted == 2,
+           "O6a: entriesEvicted is \(marginStats.entriesEvicted), expected 2 — one eviction cannot reach a 900-byte low-water mark from 1020, and evicting only one is the pre-margin behaviour this round exists to remove")
+    expect(margin.estimatedByteCount == 900,
+           "O6a: estimatedByteCount is \(margin.estimatedByteCount), expected exactly the 900-byte low-water mark")
+
+    // O6b: ratio 1.0 reproduces the PRE-MARGIN behaviour exactly. This is the control that makes
+    // O6a meaningful — without it, "two entries evicted" could be any behaviour change at all.
+    let noMargin = ReplyDocument.LinkMatchMemo(byteBudget: 1000, lowWaterRatio: 1.0)
+    expect(noMargin.lowWaterBytes == 1000,
+           "O6b: lowWaterBytes is \(noMargin.lowWaterBytes), expected 1000 at ratio 1.0")
+    for i in 0..<17 { _ = noMargin.matches(forKey: sizedKey(60, i)) { noMatches } }
+    let noMarginStats = noMargin.statistics()
+    expect(noMarginStats.evictionSorts == 1 && noMarginStats.entriesEvicted == 1
+           && noMargin.estimatedByteCount == 960,
+           "O6b: at ratio 1.0 the table must behave exactly as before the margin — got sorts=\(noMarginStats.evictionSorts) evicted=\(noMarginStats.entriesEvicted) bytes=\(noMargin.estimatedByteCount), expected 1/1/960")
+
+    // O6c: amortisation, the whole point of the change. Same 2000 inserts, same 100,000-byte
+    // budget, only the ratio differs. Baseline sorts on essentially every overflow insert; the
+    // margin makes one sort buy ~166 inserts of headroom. The assertion is a 10x inequality
+    // rather than an exact count so it does not become brittle, and both counts are printed.
+    func sortCount(ratio: Double) -> Int {
+        let m = ReplyDocument.LinkMatchMemo(byteBudget: 100_000, lowWaterRatio: ratio)
+        for i in 0..<2000 { _ = m.matches(forKey: sizedKey(60, i)) { noMatches } }
+        return m.statistics().evictionSorts
+    }
+    let sortsNoMargin = sortCount(ratio: 1.0)
+    let sortsMargin = sortCount(ratio: 0.9)
+    expect(sortsNoMargin > 0, "O6c: the ratio-1.0 arm never evicted, so it cannot serve as a baseline")
+    expect(sortsMargin > 0, "O6c: the margin arm never evicted, so it is not exercising the path either")
+    expect(sortsMargin * 10 < sortsNoMargin,
+           "O6c: the margin must cut in-lock sorts by more than 10x — got \(sortsMargin) with the margin against \(sortsNoMargin) without")
+
+    // O6d: an out-of-range ratio is CLAMPED, not trapped. A precondition failure would abort the
+    // whole suite (rc=132) instead of reporting one failure, which round 7 hit, so the effective
+    // value is clamped into [0, 1] and made observable here. Clamping is handling, not refusal.
+    expect(ReplyDocument.LinkMatchMemo(byteBudget: 1000, lowWaterRatio: 5.0).lowWaterBytes == 1000,
+           "O6d: ratio 5.0 must clamp to the budget, not multiply past it")
+    expect(ReplyDocument.LinkMatchMemo(byteBudget: 1000, lowWaterRatio: -1.0).lowWaterBytes == 0,
+           "O6d: ratio -1.0 must clamp to 0, not go negative")
+    expect(ReplyDocument.LinkMatchMemo(byteBudget: 1000, lowWaterRatio: .nan).lowWaterBytes == 1000,
+           "O6d: a NaN ratio must clamp to the pre-margin behaviour (1000), not poison the arithmetic")
+    expect(ReplyDocument.LinkMatchMemo(byteBudget: 1000, lowWaterRatio: .infinity).lowWaterBytes == 1000,
+           "O6d: an infinite ratio must clamp to the budget")
+
     // MARK: O5 — admission refusal.
     //
     // A single value whose cost exceeds the whole budget must be returned correctly
@@ -442,7 +522,7 @@ func checkGlobalLinkMemoEquivalence() throws {
     #endif
 
     if failures.isEmpty {
-        print("PASS: process-wide linkMatches memo is byte-identical to no memo across parses, locale generations and \(threadCount) overlapping threads; keys stay byte-exact; eviction, admission and LRU order verified; \(distinctInputs) distinct witnessed detector inputs with \(duplicateInputs) duplicates on \(platform) (planted \(fromPlanted) / other \(fromOther); excluded \(excludedBySource) by source predicate, \(excludedByOutput) by output predicate); warm pass \(warmHits)/\(warmAcquisitions) hits with \(warmMisses) misses; eviction \(tinyStats.evictionSorts) sorts / \(tinyStats.entriesEvicted) entries")
+        print("PASS: process-wide linkMatches memo is byte-identical to no memo across parses, locale generations and \(threadCount) overlapping threads; keys stay byte-exact; eviction, admission and LRU order verified; \(distinctInputs) distinct witnessed detector inputs with \(duplicateInputs) duplicates on \(platform) (planted \(fromPlanted) / other \(fromOther); excluded \(excludedBySource) by source predicate, \(excludedByOutput) by output predicate); warm pass \(warmHits)/\(warmAcquisitions) hits with \(warmMisses) misses; eviction \(tinyStats.evictionSorts) sorts / \(tinyStats.entriesEvicted) entries; low-water margin \(marginStats.entriesEvicted) entries in \(marginStats.evictionSorts) sort at ratio 0.9 vs \(noMarginStats.entriesEvicted) in \(noMarginStats.evictionSorts) at ratio 1.0, and \(sortsMargin) sorts vs \(sortsNoMargin) over 2000 inserts")
     } else {
         for f in failures { print("  FAIL: \(f)") }
         throw GlobalLinkMemoOracleError.relationsFailed(failures.count)
