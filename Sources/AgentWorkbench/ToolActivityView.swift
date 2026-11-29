@@ -502,8 +502,8 @@ struct KimiToolCard: View {
             }
         }.font(.system(size: ReplyStyle.captionSize, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
+            // The code card's surface without an outline: the fill sets it apart.
             .background(ReplyStyle.paper, in: RoundedRectangle(cornerRadius: ReplyStyle.Code.cornerRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: ReplyStyle.Code.cornerRadius, style: .continuous).strokeBorder(WorkbenchTheme.Stroke.hairline, lineWidth: 1))
             .padding(.leading, ReplyStyle.Process.nestedIndent).padding(.top, 5)
     }
 }

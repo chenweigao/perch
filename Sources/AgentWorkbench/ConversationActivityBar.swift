@@ -5,7 +5,9 @@ import WorkbenchCore
 /// Running in session lists: the Perch sun chasing on its own. CoreAnimation
 /// only; the transcript graph is never invalidated.
 struct ConversationBusyIndicator: View {
-    var body: some View { PerchBusyIndicator() }
+    /// The arc's ink; the sidebar's ink-filled selection passes its own quiet tone.
+    var ink: NSColor = WorkbenchTheme.quietNS
+    var body: some View { PerchBusyIndicator(ink: ink) }
 }
 
 /// One independent work line outside the input surface. Real action summaries

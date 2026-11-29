@@ -57,6 +57,13 @@
   上下 1.5pt（`ReplyStyle.Chip`）。中文没有空格吸收这 4pt，原来的描边小框会顶到前后字上；现在给芯片前一字和芯片末字加字距
   （`ReplyTextAttributes.reserveChipSpace`，旁边是空格时只补 2pt；全角标点的空白半边朝向芯片时——「，。、；：）」在后、「（」在前——不补），
   底色外再留 2pt 空隙。字距只影响排版，选择与复制的文字不变。
+- **正文卡片只靠底色（2026-11-29）**：借鉴 MailX「边框只给控件和独立对象，不用来分区」，代码卡、Mermaid 卡与工具详情卡
+  不再画 1pt 描边，代码卡和 Mermaid 卡的横幅下也不再画分隔线。卡片底色 `replySurfaceNS` 相应加深：浅色 #F5F6F8（比白页低约 3 L*，
+  接近 GitHub 的代码底），深色 #171A20（比画布低约 4 L*，仍是嵌进页面的一级）；深色横幅仍是更亮一级的条带，靠明度台阶收尾。
+  语言名改用 `quiet` 色，是代码的说明而不是标题（SwiftUI `ReplyCode` 与原生 `NativeCodeCardView` 同改）。
+  表格改为三线式：只画表头下一条线和收尾一条线（`ReplyStyle.Table.headerRuleOpacity` / `closingRuleOpacity`），行与行之间的
+  1pt 位置保留但不画，行高与列宽算法不变（`ReplyTable`、`TranscriptTableGrid` 同改）。`---` 不再横贯阅读栏，改为居中的 48pt
+  短线（`ReplyStyle.Rule`，SwiftUI 与 `NativeRuleBlockView` 同改），上下 32pt 留白不变。折叠方框与引用竖线不在此列。
 - **画面分量（2026-11-11）**：浅色 `ink` 取中性近黑 (0.13, 0.13, 0.14)、`quiet` 取中性灰 (0.43, 0.43, 0.45)，不再带蓝；
   工具栏字形（含系统侧栏开关）用 `ink`，正文列表圆点与正文同色。输入框保留液态玻璃，外加 1pt 发丝线和
   `Elevation.composerShadow`（浅色 7%、深色 32% 黑，半径 10、下移 3）；主容器阴影为 `Elevation.sheetShadowAlpha`（浅色 13%、深色 36%，半径 16、下移 4）。
@@ -68,7 +75,8 @@
   `Stroke.panelEdge`（浅色仍 12%，深色 18% → 9%，不再画 L* 31 的亮轮廓）；正文页阴影改为接触阴影
   `Elevation.sheetShadow`（浅色 9%、深色 32%，半径 4、下移 1）；输入框去掉漂浮阴影，深色底色抬到 `Composer.raised`（#262932），
   液态玻璃保留；可停止时停止键与可发送态同为 `accent` 实心圆盘（12pt 方块字形），停止请求中与不可停止时仍是浅灰盘；
-  侧栏两端是锚点卡（见「侧栏」）。代码卡、折叠方框等正文内的卡片仍用 `Stroke.hairline`，不随质感变化。
+  侧栏两端是锚点卡，选中行是墨色实底（见「侧栏」）。折叠方框仍用 `Stroke.hairline`，不随质感变化；
+  代码卡、Mermaid 卡与工具详情卡两种质感下都不画描边（见「正文卡片只靠底色」）。
 - **定稿细节（2026-11-12）**：输入框的「+」是 28pt 描边圆钮，左缘对齐输入文字列；右侧权限与上下文用量统一 13pt 字形、28pt 点击区，
   用量未知或未同步时只留空轨，不再画「?」。工具行的说明与标签同号（命令和路径用低一级的等宽字），状态点紧跟文字而不是贴最右边。
 - **两种渲染共用节奏**：块间距统一走 `ReplyStyle.blockSpacing`，代码卡片、引用、列表分别用
@@ -168,7 +176,7 @@
 
 - **一套紧凑行几何（对齐 Qoder，2026-11-11）**：导航、分区头、项目、会话共用 `SidebarMetrics`（`Sources/AgentWorkbench/SidebarMetrics.swift`）
   的图标列与内边距。导航与会话行都是 32pt、14pt，行距 1pt，列表左右只留 4pt（`listInset`）；导航文字与图标用墨色，
-  未选中的会话标题降到 80% 墨色（`idleTitleOpacity`），选中或未读回到全墨色。
+  未选中的会话标题降到 80% 墨色（`idleTitleOpacity`），选中或未读回到全墨色（厚重下选中行取 `Selection.ink`，见「选中行」）。
   标题默认单行尾部截断，行内只显示标题和必要状态（运行中、待处理圆点、错误图标、未读蓝点），不重复显示图标和时间；
   状态贴在行尾 24pt 槽位（距右缘 4pt），悬停时三点按钮原位替换它。驻留约 0.9 秒后显示轻量详情卡。整个侧栏共用一张详情卡（`SessionPreviewPanel`，不抢焦点、不接鼠标的子窗口）：卡片可见时移到相邻行，原地换内容和位置，不关闭重开；刚关掉 0.8 秒内再悬停，60ms 即出现。卡片只补充行里看不到的信息：标题被截断时才显示完整标题，其余为主机与路径、Agent 与状态、时间。只在 Perch 为当前应用时响应，列表滚动时不弹，移开立即取消。
 - **项目子会话图标在项目图标正下方**（缩进 `childIndent`），标题与项目标题对齐。
@@ -181,7 +189,14 @@
 - **筛选可见**：筛选生效时，标题旁显示筛选名和 ×（`sidebar.filter.clear`），点一下回到全部会话。
 - 侧栏直接绘制在整窗玻璃底板上；仅窄窗口覆盖正文时补一块同心圆角的浮动玻璃面板，避免文字叠加。白色卡片上玻璃边缘本身看不出来，
   所以覆盖层另加发丝线和只落在面板外侧的阴影（`WorkbenchOuterShadowView`，内部挖空，玻璃仍采样后方正文）。
-- **选中行是一层中性灰底**：`SidebarHighlight` 选中时为 `WorkbenchTheme.Fill.selected`，不加卡片、发丝线或阴影（Qoder）；
+- **选中行（厚重为墨色实底，2026-11-29）**：借鉴 MailX 的当前导航项，厚重质感下选中的页面入口、任务组和会话行是一块实色
+  （`WorkbenchTheme.Selection`）：底取 `accent`（浅色近黑、深色近白），标题与字形取 `actionGlyph`，与实心发送／停止键是同一配对，
+  整列只有这一块实色。⋯、归档、运行日弧和离线符号取 `Selection.quiet`；橙色待处理、红色失败、蓝色未读改用另一外观的取值
+  （黑底用夜间的亮色，白底用日间的深色），保持原来量过的对比度。实底随选中立即出现、不做淡入，免得反色文字落在半透明底上；
+  按下时再叠一层 `Selection.pressed`。外壳把质感写进环境值 `sidebarInkSelection`，导航行（`SidebarNavigationBody`）与会话行
+  （`SessionRowChrome`，只限紧凑行）据此同时决定底色和文字（`sidebarRowInked`，标签用 `SidebarRowInk` / `SidebarRowAttention`），
+  底色和文字不会各说各的；设置弹层是菜单，关闭这个环境值，仍用灰底。锚点卡不受影响。
+  轻盈质感保持中性灰底：`SidebarHighlight` 选中为 `WorkbenchTheme.Fill.selected`，不加卡片、发丝线或阴影（Qoder）；
   悬停为半强度，按下再叠一层 `Fill.hover`。
 - **两端锚点卡（厚重质感，2026-11-26）**：「新建会话」和底部的机器卡画成 `SidebarAnchorCard`——正文页同一底色（`contentBackground`）、
   `Stroke.panelEdge` 边线、`Radius.row` 圆角，悬停 / 按下 / 菜单打开时叠与行相同的灰底；与相邻行隔 `SidebarMetrics.anchorSpacing`（6pt）。
@@ -211,7 +226,7 @@
 - **输入框外保留独立状态行**：`KimiWorkspaceView` 与 `NativeAgentView` 在输入框上方 8pt 处使用 `ConversationLiveStatus`（`Sources/AgentWorkbench/ConversationActivityBar.swift`）显示真实动作摘要与耗时，与输入文字共用阅读左轨，固定 26pt 高，完成后隐藏。运行时前导标识（`ConversationWorkIndicatorView`，`Sources/AgentWorkbench/PerchBusyIndicator.swift`）采用 Core Animation 绘制的 Perch 追逐日弧配合中性色呼吸圆心（运行靠动效表达，见「颜色」）；等待你确认／回答时切换为静止橙色圆环信标，正在停止时切换为静止圆环与方格，Reduce Motion 或窗口不可见时自动停动画与计时。文案优先展示正在执行的工具可读摘要（`ConversationWorkSummary`）或公开思考摘要，否则按真实阶段显示「正在思考 / 正在执行 / 正在回复 / 正在处理」，不再回退笼统的「运行中」；右侧仅显示干净的等宽数字耗时，观测起点说明移至悬停提示。
 - **停止控制保持独立语义**：`ComposerActionButton` 在运行中提供停止任务，等待确认与停止请求保留现有禁用和确认反馈；具体运行信息由独立状态行承载。
   厚重质感下，可停止时停止键是 `accent` 实心圆盘（与可发送态同一分量），见「表面质感」。
-- **过程折叠与单步状态克制统一**：轮次过程入口（`ProcessFoldRow`）统一称为「工作过程」（尾段仅思考时显示「思考中」），运行中仅亮起中性色状态点（`WorkbenchTheme.statusRunningNS`，带柔和呼吸光晕），不重复跳秒，避免与底部状态行双计时器竞争；完成后收束为「工作过程 · N 个工具 · 耗时」，展开左侧竖向导轨对齐头部图标中心。单步工具行（`KimiToolCard`、`EditStepRow`）使用中性呼吸点／翡翠绿状态点（`statusRunningNS` / `Status.success`），等待授权时为 `Status.attention`，成功行不再逐行重复「已完成」文字，运行中编辑不再重复「运行中」文字；失败、待授权、缺失结果与断线入口保留。代码卡、Mermaid 卡与工具详情卡统一带 1pt `WorkbenchTheme.Stroke.hairline` 细边与横幅底部分隔线，回复操作按钮共用轻触悬停底色与复制成功绿钩反馈。
+- **过程折叠与单步状态克制统一**：轮次过程入口（`ProcessFoldRow`）统一称为「工作过程」（尾段仅思考时显示「思考中」），运行中仅亮起中性色状态点（`WorkbenchTheme.statusRunningNS`，带柔和呼吸光晕），不重复跳秒，避免与底部状态行双计时器竞争；完成后收束为「工作过程 · N 个工具 · 耗时」，展开左侧竖向导轨对齐头部图标中心。单步工具行（`KimiToolCard`、`EditStepRow`）使用中性呼吸点／翡翠绿状态点（`statusRunningNS` / `Status.success`），等待授权时为 `Status.attention`，成功行不再逐行重复「已完成」文字，运行中编辑不再重复「运行中」文字；失败、待授权、缺失结果与断线入口保留。代码卡、Mermaid 卡与工具详情卡共用 `replySurfaceNS` 底色，不画描边和横幅分隔线（见「正文卡片只靠底色」），回复操作按钮共用轻触悬停底色与复制成功绿钩反馈。
 - **历史记录和当前差异分开**：点击步骤数字在集成右栏打开「本步编辑记录」，可切换「本轮编辑记录」，后者按成功调用累加，并明确说明不等于 Git 净差异。重复编辑不覆盖前一步记录；记录缺失时显示原始调用或缺失说明，不读取当前文件冒充历史。写入调用缺少旧内容时明确标注。
 - **当前工作区净差异**：独立按钮切换到原有 Git 改动页；编辑记录绑定来源会话，切换会话不显示上一会话的记录。记录是点击时的不可变快照，待执行和失败状态不写成已应用。
 - **回复操作栏**：最新完成回复保留 `Recap` 入口。正文保持 14pt / 24pt 与 680pt 阅读宽度，输入框保留系统玻璃和发送语义，忙碌时提示「补充要求或调整方向…」。

@@ -368,9 +368,10 @@ struct WorkbenchSidebar: View {
                             .frame(width: SidebarMetrics.iconWidth)
                         Text(group.name).lineLimit(1); Spacer(minLength: 4)
                         if summary.attentionCount > 0 {
-                            Text("\(summary.attentionCount)").font(.system(size: SidebarMetrics.detailSize)).foregroundStyle(WorkbenchTheme.Status.attention)
+                            Text("\(summary.attentionCount)").font(.system(size: SidebarMetrics.detailSize)).foregroundStyle(SidebarRowAttention())
                         }
-                    }.padding(.horizontal, SidebarMetrics.rowInset).frame(height: SidebarMetrics.rowHeight).contentShape(Rectangle())
+                    }.foregroundStyle(SidebarRowInk())
+                    .padding(.horizontal, SidebarMetrics.rowInset).frame(height: SidebarMetrics.rowHeight).contentShape(Rectangle())
                 }.buttonStyle(SidebarNavigationStyle(selected: model.showDashboard && model.selectedGroupID == group.id))
                     .help("\(summary.attentionCount) 项等你处理 · \(summary.unsyncedCount) 项状态未同步")
                     .contextMenu {

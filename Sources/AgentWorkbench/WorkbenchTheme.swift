@@ -96,7 +96,6 @@ enum WorkbenchTheme {
     static let statusMarkNS = nsColor(light: (0.25, 0.28, 0.35), dark: (0.730, 0.755, 0.815))
     static let statusRunningNS = nsColor(light: (0.42, 0.44, 0.50), dark: (0.600, 0.630, 0.700))
     static var statusSuccessNS: NSColor { Status.successNS }
-    static let codeHeaderDividerNS = washNS(light: 0.055, dark: 0.09)
 
     private static func isDark(_ appearance: NSAppearance) -> Bool {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -128,14 +127,18 @@ enum WorkbenchTheme {
     /// Dark values share the canvas's blue-graphite hue (~226°), one step lighter.
     static let inlineCodeTintNS = nsColor(light: (236/255, 237/255, 240/255), dark: (45/255, 49/255, 59/255))
 
-    /// Code/mermaid/tool card surface (DSH `--dsw-alias-markdown-code-block`:
-    /// neutral-bluish-50). Dark is a recessed step below the canvas in its own
+    /// Code/mermaid/tool card surface (after DSH `--dsw-alias-markdown-code-block`).
+    /// The cards draw no outline (2026-11-29, after MailX: borders belong to
+    /// controls and standalone objects, not to regions), so the fill alone sets
+    /// a card apart: light sits about 3 L* below the white sheet (GitHub's code
+    /// ground), dark a recessed step about 4 L* below the canvas in its own
     /// blue-graphite hue, so code reads as set into the page, not a gray patch.
-    static let replySurfaceNS = nsColor(light: (249/255, 250/255, 251/255), dark: (26/255, 29/255, 35/255))
+    static let replySurfaceNS = nsColor(light: (245/255, 246/255, 248/255), dark: (23/255, 26/255, 32/255))
 
     /// Code card banner strip (DSH `--dsw-alias-markdown-code-block-banner`):
-    /// identical to the surface in light, a lighter strip in dark.
-    static let replyBannerNS = nsColor(light: (249/255, 250/255, 251/255), dark: (37/255, 40/255, 48/255))
+    /// identical to the surface in light, a lighter strip in dark. The change of
+    /// tone ends the banner; no rule is drawn under it.
+    static let replyBannerNS = nsColor(light: (245/255, 246/255, 248/255), dark: (37/255, 40/255, 48/255))
 
     /// User message bubble: Qoder's flat neutral gray on the white sheet; the
     /// dark graphite stays a step above the dark canvas.
@@ -277,6 +280,52 @@ extension WorkbenchTheme {
         static let success = Color(nsColor: successNS)
         static let unreadNS = WorkbenchTheme.link
         static let unread = Color(nsColor: unreadNS)
+    }
+}
+
+extension WorkbenchTheme {
+    /// The grounded sidebar selection (2026-11-29, after MailX's active
+    /// navigation item): the selected row is filled with `accent`, and its title
+    /// and glyphs take `actionGlyph`, the solid primary action's pairing —
+    /// near-black with white in light, near-white with graphite in dark — so the
+    /// open page or session is the one solid mark in the column. Airy keeps the
+    /// neutral `Fill.selected` wash.
+    enum Selection {
+        static let fill = WorkbenchTheme.accent
+        static let ink = WorkbenchTheme.actionGlyph
+        /// Neutral glyphs on the fill: ⋯, archive, the running arc, offline.
+        static let quietNS = onFill(0.62)
+        static let quiet = Color(nsColor: quietNS)
+        /// A glyph button's fill under the pointer, on the selected row.
+        static let hover = Color(nsColor: onFill(0.16))
+        /// The selected row while pressed.
+        static let pressed = Color(nsColor: onFill(0.10))
+        /// Status hues on the fill take the other appearance's tuning — the
+        /// bright night values on the black row, the deep day values on the white
+        /// one — so a dot or count keeps the contrast it was measured for.
+        static let attention = Color(nsColor: opposite(WorkbenchTheme.Status.attentionNS))
+        static let danger = Color(nsColor: opposite(WorkbenchTheme.Status.dangerNS))
+        static let unread = Color(nsColor: opposite(WorkbenchTheme.Status.unreadNS))
+
+        /// `color` as `appearance` draws it.
+        private static func resolve(_ color: NSColor, in appearance: NSAppearance) -> NSColor {
+            var resolved = color
+            appearance.performAsCurrentDrawingAppearance { resolved = NSColor(cgColor: color.cgColor) ?? color }
+            return resolved
+        }
+
+        private static func onFill(_ alpha: CGFloat) -> NSColor {
+            NSColor(name: nil) { appearance in
+                resolve(WorkbenchTheme.actionGlyphNS, in: appearance).withAlphaComponent(alpha)
+            }
+        }
+
+        private static func opposite(_ color: NSColor) -> NSColor {
+            NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                return NSAppearance(named: dark ? .aqua : .darkAqua).map { resolve(color, in: $0) } ?? color
+            }
+        }
     }
 }
 

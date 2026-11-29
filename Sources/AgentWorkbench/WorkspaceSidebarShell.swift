@@ -97,6 +97,7 @@ struct WorkspaceSidebarShell<Rows: View, Environments: View>: View {
                     .padding(.top, grounded ? SidebarMetrics.anchorSpacing : 0)
             }.padding(.horizontal, SidebarMetrics.listInset).padding(.top, 4).padding(.bottom, 8)
         }.font(.system(size: WorkbenchTheme.Typography.body)).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .environment(\.sidebarInkSelection, grounded)
     }
 
     private var settingsRow: some View {
@@ -119,6 +120,8 @@ struct WorkspaceSidebarShell<Rows: View, Environments: View>: View {
                             .padding([.horizontal, .top], 10)
                         environments
                     }.font(.system(size: WorkbenchTheme.Typography.body))
+                        // A menu, not the column: its current page keeps the wash.
+                        .environment(\.sidebarInkSelection, false)
                 } else {
                     VStack(spacing: 3) {
                         navigation("环境管理", symbol: "server.rack") { showEnvironments = true }
@@ -137,6 +140,7 @@ struct WorkspaceSidebarShell<Rows: View, Environments: View>: View {
                             openSettings()
                         }
                     }.font(.system(size: WorkbenchTheme.Typography.body)).padding(10).frame(width: 220)
+                        .environment(\.sidebarInkSelection, false)
                 }
             }
     }
@@ -185,8 +189,8 @@ struct WorkspaceSidebarShell<Rows: View, Environments: View>: View {
     }
 
     /// One page entry: icon and title in ink, the orange attention count trailing.
-    /// The selected page carries the row wash, like a selected session. An
-    /// anchor entry is drawn as a card (grounded 新建会话).
+    /// The selected page carries the row's selection — the ink fill when grounded —
+    /// like a selected session. An anchor entry is drawn as a card (grounded 新建会话).
     private func navigation(_ title: LocalizedStringKey, symbol: String, selected: Bool = false,
                             count: Int = 0, shortcut: String? = nil, anchor: Bool = false,
                             action: @escaping () -> Void) -> some View {
@@ -198,11 +202,11 @@ struct WorkspaceSidebarShell<Rows: View, Environments: View>: View {
                 if count > 0 {
                     // Orange, like a task group's attention count: something waits on the reader.
                     Text("\(count)").font(.system(size: SidebarMetrics.detailSize, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(WorkbenchTheme.Status.attention)
+                        .foregroundStyle(SidebarRowAttention())
                 }
                 if let shortcut { shortcutHint(shortcut) }
             }.font(.system(size: SidebarMetrics.navigationSize))
-                .foregroundStyle(WorkbenchTheme.ink)
+                .foregroundStyle(SidebarRowInk())
                 .padding(.horizontal, SidebarMetrics.rowInset).frame(height: SidebarMetrics.navigationHeight).contentShape(Rectangle())
         }.buttonStyle(SidebarNavigationStyle(selected: selected, anchor: anchor)).accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -358,13 +362,17 @@ private struct SidebarNavigationBody: View {
     let selected: Bool
     let anchor: Bool
     @State private var hovered = false
+    @Environment(\.sidebarInkSelection) private var inkSelection
     var body: some View {
+        // Grounded: the selected page is the ink fill, and its label reads on it.
+        let inked = selected && inkSelection && !anchor
         configuration.label.contentShape(Rectangle())
+            .environment(\.sidebarRowInked, inked)
             .background {
                 if anchor {
                     SidebarAnchorCard(selected: selected, hovered: hovered, pressed: configuration.isPressed)
                 } else {
-                    SidebarHighlight(selected: selected, hovered: hovered, pressed: configuration.isPressed)
+                    SidebarHighlight(selected: selected, hovered: hovered, pressed: configuration.isPressed, ink: inked)
                 }
             }
             .onHover { hovered = $0 }
