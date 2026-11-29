@@ -37,6 +37,29 @@ import WorkbenchCore
 
     let titles = ["Perch 界面苹果风格设计优化", "AWP 持续探索｜诊断、比较与规模性能 [ca1adc03]", "整理验收报告",
                   "DeepSeek-V4.1-Flash 跨机缓存加载慢", "长文本阅读体验", "随手记与问题收集"]
+    // 长文本阅读体验 (design-4) answers with the reply cards — a code block, a
+    // table and a section rule — for the capture-only reply-cards views below.
+    let cardsAnswer = """
+    恢复逻辑分成三步：
+
+    ```swift
+    func restoreSession(id: String) {
+        let state = sessionStates[id]
+        restoreDraft(for: id)
+        restoreMessages(for: id)
+    }
+    ```
+
+    | 状态 | 保存位置 | 恢复时机 |
+    | --- | --- | --- |
+    | 草稿 | `sessionStates` | 切回会话 |
+    | 滚动位置 | `readingState` | 首屏渲染后 |
+    | 请求 | 不保存 | 切走时取消 |
+
+    ---
+
+    切换前后各跑一次检查，确认草稿和阅读位置都保留。
+    """
     let host = SSHHost(id: ExecutionEnvironment.localHostID, name: "Mac mini", destination: "")
     var running = true
     var revision = 1
@@ -88,6 +111,12 @@ import WorkbenchCore
             ["id": "answer", "role": "assistant", "created_at": "", "content": [["type": "text", "text": "已检查会话加载与草稿恢复逻辑。\n\n### 初步发现\n\n- 加载状态应随会话独立保存（`sessionStates[id]`）。\n- 草稿与滚动位置需要分别恢复：`restoreDraft(for:)`、`restoreMessages(for:)`。\n\n接下来会核对快速切换时的请求取消与状态恢复。"]]]
         ]
         data["interactions"] = []
+        if index == 4 {
+            data["messages"] = [
+                ["id": "question", "role": "user", "created_at": "", "content": [["type": "text", "text": "整理一下会话恢复的改动要点。"]]],
+                ["id": "answer", "role": "assistant", "created_at": "", "content": [["type": "text", "text": cardsAnswer]]]
+            ]
+        }
         if index == 0 {
             let questionAndAnswer = data["messages"] as! [[String: Any]]
             // The rail check measures the visible answer. Text followed by tools
@@ -548,6 +577,20 @@ import WorkbenchCore
     model.workspace.starred = savedStarred
     model.taskContextWindow.showPage(.changes, model: model)
     try await Task.sleep(for: .milliseconds(250))
+    // Reply cards in both appearances, with that session selected in the
+    // sidebar: captures only, no assertions. The first session comes back after.
+    if ProcessInfo.processInfo.environment["PERCH_DESIGN_CAPTURES"] != nil,
+       let cards = model.allSessions.first(where: { $0.reference.terminalID == "design-4" }) {
+        model.open(cards)
+        try await Task.sleep(for: .milliseconds(600))
+        try await capture("native-reply-cards-light")
+        UserDefaults.standard.set(AppAppearance.dark.rawValue, forKey: AppAppearance.defaultsKey)
+        try await Task.sleep(for: .milliseconds(200))
+        try await capture("native-reply-cards-dark")
+        UserDefaults.standard.set(AppAppearance.light.rawValue, forKey: AppAppearance.defaultsKey)
+        model.open(first)
+        try await Task.sleep(for: .milliseconds(400))
+    }
     print("PASS: production workspace, aligned reply/composer, integrated full-height inspector, native light and dark")
     let files = model.inspectorFiles
     func waitForFile(_ ready: () -> Bool) async throws {
