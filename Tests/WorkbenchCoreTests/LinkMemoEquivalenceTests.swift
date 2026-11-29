@@ -494,7 +494,13 @@ func checkLinkMemoEquivalence() throws {
 
     // Composition of that count, measured and printed rather than left implicit.
     // The >=100 threshold is carried almost entirely by the dedicated plain-witness
-    // group (measured: 140 of 149), so the threshold alone is a WEAK tripwire for
+    // group — as a snapshot, 140 of the 146 duplicates came from the 140 planted
+    // texts and 6 from the other 1187 witnessable texts. The live split is printed
+    // in the PASS line at the end of this function, and THAT is authoritative; this
+    // comment is a snapshot and will not be updated if the corpus changes. (Review
+    // run 8 caught the previous snapshot still saying "140 of 149" after the
+    // predicate was narrowed and the real total became 146.) So the threshold alone
+    // is a WEAK tripwire for
     // edits elsewhere in the corpus — deleting every entity, encoding, structural,
     // alert, long-run and fuzz case would still leave 140. Two things follow, and
     // both are stated instead of hidden:
