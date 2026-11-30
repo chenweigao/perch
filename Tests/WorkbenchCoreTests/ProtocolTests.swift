@@ -99,6 +99,7 @@ struct ProtocolTests {
         checkReplyDocument()
         checkLinkScanContiguousUTF16()
         try checkLinkMemoEquivalence()
+        try checkLinkBatchEquivalence()
         checkNormalizeDelimitersByteGuard()
         checkSplitInlineByteGuard()
         checkReplyMath()

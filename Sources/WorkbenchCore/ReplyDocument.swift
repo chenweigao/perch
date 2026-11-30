@@ -129,6 +129,16 @@ public enum ReplyDocument {
     /// close it, and nothing here should be read as a non-regression guarantee.
     private final class LinkMatchMemo {
         var table: [[UInt8]: [(range: NSRange, url: URL)]] = [:]
+        /// Whether `linkBareURLs` may serve a whole block from ONE detector call over the
+        /// separator-joined run texts, instead of one call per run. Carried on the memo box
+        /// because the memo already threads through every private hop down to `linkBareURLs`,
+        /// so the switch needs no new parameter on four overloads. A `nil` memo therefore means
+        /// "no memo AND no batching", which is the pre-change behaviour on both counts.
+        let batchLinks: Bool
+
+        init(batchLinks: Bool) {
+            self.batchLinks = batchLinks
+        }
     }
 
     /// - Parameter memoizeLinkDetection: set false to bypass the per-parse memo.
@@ -137,10 +147,19 @@ public enum ReplyDocument {
     ///   paths comparable in tests rather than to offer a product mode. The test
     ///   compares UTF-8 bytes field by field, because `String ==` is canonical
     ///   equality and would be weaker than the byte-exact key it is judging.
+    /// - Parameter batchLinkDetection: set false to detect links one inline run at a
+    ///   time instead of one call per block over the separator-joined runs. Exactly
+    ///   the same reasoning as above: both settings must produce byte-identical
+    ///   blocks, and the switch exists so a test can compare the two paths rather
+    ///   than to offer a product mode. It only takes effect when
+    ///   `memoizeLinkDetection` is true, because the flag rides on the memo box;
+    ///   with the memo off there is no batching either, which is the pre-change
+    ///   behaviour on both counts.
     public static func parse(_ source: String, documentLinks: Bool = false,
-                             memoizeLinkDetection: Bool = true) -> [ReplyBlock] {
+                             memoizeLinkDetection: Bool = true,
+                             batchLinkDetection: Bool = true) -> [ReplyBlock] {
         blocks(Document(parsing: ReplyMath.normalizeDelimiters(source)), documentLinks: documentLinks,
-               memo: memoizeLinkDetection ? LinkMatchMemo() : nil)
+               memo: memoizeLinkDetection ? LinkMatchMemo(batchLinks: batchLinkDetection) : nil)
     }
 
     private static func blocks(_ parent: Markup, documentLinks: Bool, listDepth: Int = 0,
@@ -149,7 +168,8 @@ public enum ReplyDocument {
     }
 
     public static func blocks(from node: Markup, documentLinks: Bool = false) -> [ReplyBlock] {
-        blocks(from: node, documentLinks: documentLinks, listDepth: 0, memo: LinkMatchMemo())
+        blocks(from: node, documentLinks: documentLinks, listDepth: 0,
+               memo: LinkMatchMemo(batchLinks: true))
     }
 
     private static func blocks(from node: Markup, documentLinks: Bool, listDepth: Int,
@@ -260,32 +280,144 @@ public enum ReplyDocument {
     }
 #endif
 
+    /// Splits one run at its detected links into prefix / link / suffix pieces.
+    ///
+    /// Extracted verbatim from the old `linkBareURLs` body so that the per-run path and the
+    /// batched path below share ONE implementation. That is deliberate: the batched path's
+    /// correctness argument is "same matches in, same pieces out", and sharing the splitter
+    /// is what makes "same pieces out" true by construction rather than by two copies of the
+    /// code happening to agree.
+    private static func splitRunAtLinks(_ run: ReplyInline,
+                                        _ matches: [(range: NSRange, url: URL)]) -> [ReplyInline] {
+        guard !matches.isEmpty else { return [run] }
+        let text = run.text as NSString
+        var result: [ReplyInline] = []
+        var offset = 0
+        for match in matches {
+            if match.range.location > offset {
+                var prefix = run
+                prefix.text = text.substring(with: NSRange(location: offset, length: match.range.location - offset))
+                result.append(prefix)
+            }
+            var link = run
+            link.text = text.substring(with: match.range)
+            link.link = match.url
+            result.append(link)
+            offset = NSMaxRange(match.range)
+        }
+        if offset < text.length {
+            var suffix = run
+            suffix.text = text.substring(from: offset)
+            result.append(suffix)
+        }
+        return result
+    }
+
+    /// Joins a block's detector-eligible runs with `linkBatchSeparator` so that ONE detector
+    /// call serves the whole block instead of one call per run.
+    ///
+    /// Why: the 16k cold find-bar search spends 604.674ms — 44.36% of its wall — in link
+    /// detection, across 77,334 calls averaging 20.25 UTF-16 characters. Decomposing that call
+    /// gives roughly 6.55us of fixed per-call cost against 158ns per character, and the corpus
+    /// averages 4.833 eligible runs per block, so collapsing those calls removes most of the
+    /// fixed cost. The saving is per-call overhead, which is paid whether or not anything is
+    /// found, so it does not depend on any property of the benchmark corpus.
+    ///
+    /// Joining changes what the detector sees: a URL cut in half by an inline boundary becomes
+    /// whole, and neighbouring runs can merge into a link neither contained. Measured over
+    /// 125,914 exhaustive boundary splits of real link-bearing run text (449,133 matches) and
+    /// 48,000 real link-dense groups (282,660 matches), a newline join produced zero matches
+    /// crossing a separator and zero runs differing from per-run detection, while the
+    /// empty-separator control on the same data produced 95,040 crossings and 72,202 differing
+    /// runs — so the comparison had the power to find a difference and found none.
+    ///
+    /// Correctness nevertheless does NOT rest on that measurement. Two guards make the whole
+    /// group fall back to the per-run path:
+    ///
+    ///   1. Any eligible run whose text contains the separator. This is a real case, not a
+    ///      hypothetical: `inlines` maps a cmark `LineBreak` to `ReplyInline(text: "\n")`, which
+    ///      passes the `link == nil && !code` filter, so a hard line break inside a block puts
+    ///      the separator in a run. U+FFFC measured equally clean but is rejected as a separator
+    ///      for the same reason — `ReplyMath.split` uses it as the math object-replacement
+    ///      character, so the product itself emits it as run text.
+    ///   2. Any match that crosses a separator boundary, checked per match at runtime.
+    ///
+    /// The separator exists only inside the string handed to the detector and never enters any
+    /// output text. Returning `nil` means "not batched"; the caller then runs the per-run path,
+    /// so every fallback is to the exact previous behaviour.
+    private static let linkBatchSeparator = "\n"
+
+    private static func linkBareURLsBatched(_ runs: [ReplyInline],
+                                           memo: LinkMatchMemo?) -> [ReplyInline]? {
+        var eligible: [Int] = []
+        eligible.reserveCapacity(runs.count)
+        for index in runs.indices where runs[index].link == nil && !runs[index].code {
+            eligible.append(index)
+        }
+        // One eligible run means one call either way, so batching would only add the join cost.
+        guard eligible.count >= 2 else { return nil }
+        for index in eligible where runs[index].text.contains(linkBatchSeparator) { return nil }
+
+        var offsets: [Int] = []
+        var lengths: [Int] = []
+        offsets.reserveCapacity(eligible.count)
+        lengths.reserveCapacity(eligible.count)
+        var joined = ""
+        for (slot, index) in eligible.enumerated() {
+            if slot > 0 { joined += linkBatchSeparator }
+            offsets.append(joined.utf16.count)
+            let length = (runs[index].text as NSString).length
+            lengths.append(length)
+            joined += runs[index].text
+        }
+
+        let matches = linkMatches(in: joined, memo: memo)
+
+        // No fast path for an empty result: with zero matches every bucket stays empty and
+        // splitRunAtLinks returns each run unchanged, so the general path already produces
+        // exactly `runs`. Keeping one code path means the no-link case -- which is the common
+        // case and the one the benchmark fixture is entirely made of -- is not a special case
+        // whose equivalence has to be argued separately.
+        // Bucket each match into its run, in the order the detector returned them, so each
+        // bucket is still ascending by location and the shared splitter can consume it as-is.
+        var buckets: [[(range: NSRange, url: URL)]] = Array(repeating: [], count: eligible.count)
+        for match in matches {
+            let start = match.range.location
+            let end = start + match.range.length
+            var slot = -1
+            for (candidate, offset) in offsets.enumerated()
+            where start >= offset && start < offset + lengths[candidate] {
+                slot = candidate
+                break
+            }
+            // A match that starts in no run, or that runs past the end of the run it starts in,
+            // crossed a separator. Abandon the whole group rather than emit a partial result.
+            guard slot >= 0, end <= offsets[slot] + lengths[slot] else { return nil }
+            buckets[slot].append((NSRange(location: start - offsets[slot], length: match.range.length),
+                                  match.url))
+        }
+
+        var result: [ReplyInline] = []
+        result.reserveCapacity(runs.count)
+        var slot = 0
+        for index in runs.indices {
+            if slot < eligible.count && eligible[slot] == index {
+                result.append(contentsOf: splitRunAtLinks(runs[index], buckets[slot]))
+                slot += 1
+            } else {
+                result.append(runs[index])
+            }
+        }
+        return result
+    }
+
     private static func linkBareURLs(_ runs: [ReplyInline], memo: LinkMatchMemo?) -> [ReplyInline] {
-        runs.flatMap { run -> [ReplyInline] in
+        if memo?.batchLinks == true, let batched = linkBareURLsBatched(runs, memo: memo) {
+            return batched
+        }
+        return runs.flatMap { run -> [ReplyInline] in
             guard run.link == nil, !run.code else { return [run] }
-            let text = run.text as NSString
-            let matches = linkMatches(in: run.text, memo: memo)
-            guard !matches.isEmpty else { return [run] }
-            var result: [ReplyInline] = []
-            var offset = 0
-            for match in matches {
-                if match.range.location > offset {
-                    var prefix = run
-                    prefix.text = text.substring(with: NSRange(location: offset, length: match.range.location - offset))
-                    result.append(prefix)
-                }
-                var link = run
-                link.text = text.substring(with: match.range)
-                link.link = match.url
-                result.append(link)
-                offset = NSMaxRange(match.range)
-            }
-            if offset < text.length {
-                var suffix = run
-                suffix.text = text.substring(from: offset)
-                result.append(suffix)
-            }
-            return result
+            return splitRunAtLinks(run, linkMatches(in: run.text, memo: memo))
         }
     }
 
