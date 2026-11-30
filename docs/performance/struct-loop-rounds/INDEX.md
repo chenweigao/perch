@@ -202,22 +202,20 @@ round 3/4/5/6/8/11/12 是归因/裁决/可行性轮，**不计入**）。
 **即：在这个固定场景下，可单方面实施且已被证明有效的结构性收益，到 round 7 为止已经取尽。**
 **round 13 还给出一个方法论结论**：在这个代码库里，**「某项份额大」推不出「能拿到收益」**。
 
-**PR #390（round 8 归因记录）未合并，如实记录**：分支 `docs/struct-8-global-memo-20261129` 已推送、
-**产品 diff 0 行**。
-**「技术上可合并」这句是绑定 head 的、且已经陈旧**：CI **15/15 SUCCESS + `mergeable=MERGEABLE` +
-`mergeStateStatus=CLEAN`** 是在 head **`6a290306`** 上实测的（收据 `ci-watch-6a290306.log`）；
-其后 head 又前进过若干次（round 11–13 记录、终态段更正、本节两条披露），
-**这些 head 上的 CI 一项都没有重新核验**；`db9ab02b` 推送后即时读到的是
-`mergeable=MERGEABLE` / `mergeStateStatus=UNSTABLE`（CI 尚在跑）。
-**本文件刻意不写「现行 head」的具体 sha**——每写一次就因该提交本身而立即陈旧，
-这正是评审 R7-4 要求「实施指针而非声明指针」的形状；
-现行 head 一律以 `git ls-remote origin refs/heads/docs/struct-8-global-memo-20261129` 为准。
-**由于本 PR 不会合并，未再花一轮去重测 CI**；若日后要合并，须在当时的 exact head 上重测三项。但独立评审在 **18 轮派发里从未返回 CLEAN**（**16 次 FINDINGS** + run 13 截断作废 +
-run 16 首线程基础设施失败），而合并门禁要求两条判决通道都通过，**该判据未被放宽**。
-评审 run 18 明确裁定：我公开设定的「run 18 是最后一轮」**不是逃避**，
-但**前提是 findings 保持 open、#390 保持未合并，且缓议仍需实质判据与 INDEX/checkpoint 记录**——
-三条均已照办（R18-1/R18-2 记为 **OPEN 未处置**，见 round-8 页 §28.3/§28.4；
-round 9/10/11/12/13 的 INDEX 行与 checkpoint 页已补齐）。
+**PR #390（round 8 归因记录）：合并门禁已于 2026-11-30 按本人决定变更。**
+本人明确要求**删除「独立评审」这一合并门禁**，改为 **CI 全绿 + 无合并冲突 + head 未变** 即可合并
+（任务书 `~/code/docs/2026-11-27-perch-body-performance-loop/TASK.md` 开头的「规则变更」块）。
+分支 `docs/struct-8-global-memo-20261129` **产品 diff 0 行**，在 CI 全绿的 exact head 上合并；
+**合并事实与 merge SHA 记在该 PR 与仓外 `LOOP_STATE.md`**，本文件不写死 sha
+（每写一次就因该提交本身而立即陈旧，即评审 R7-4 要「实施指针而非声明指针」的形状）。
+
+**旧规则下的评审结果原样保留、不追改**：独立评审在 **18 轮派发里从未返回 CLEAN**
+（**16 次 FINDINGS** + run 13 截断作废 + run 16 首线程基础设施失败）。
+**⇒ #390 是在「从未取得独立评审 CLEAN」的状态下、依本人变更后的规则合并的，不是「通过了评审」。**
+R18-1/R18-2 仍记为 **OPEN 未处置**（见 round-8 页 §28.3/§28.4）——**规则变更不勾销未解决的发现**。
+评审 run 18 曾裁定我设定的「run 18 是最后一轮」不是逃避，前提是 findings 保持 open、
+#390 保持未合并、缓议仍需实质判据与 INDEX/checkpoint 记录；
+**其中「#390 保持未合并」这一条已被本人 2026-11-30 的规则变更取代**，另两条继续照办。
 **这些 findings 全部落在私有证据工具与文档措辞上，无一条涉及产品代码或原始测量值**；
 但**「解释从未被改动」不成立**（run 3 曾撤回「并发成本条已满足」这一性能结论），
 准确的说法是**「原始测量值全程未被改动」**。
@@ -228,20 +226,25 @@ round 9/10/11/12/13 的 INDEX 行与 checkpoint 页已补齐）。
 **round 9 / 10 的处置是经 run 14 / run 15 复核过的，round 13 没有这一层。**
 这与 run 18 背书的评审上限一致，**但上限管的是「不再为 docs PR 开评审轮」，
 round 13 是上限生效之后的一个新实际候选轮的处置，从未被任何独立方看过**。
-⇒ 完成判据里的「评审闭环 + CI + 门禁 exit 0 后才合并」**对 round 13 未达成，记为缺口**；
+⇒ 旧完成判据里的「评审闭环 + CI + 门禁 exit 0 后才合并」**对 round 13 未达成，记为缺口**；
 详见 [round-13](2026-11-30-round-13.md) §6 第 5 条与仓外 `REPORT.md` §20.9。
+**该门禁自 2026-11-30 起已按本人决定删除，但这不追认 round 13 曾被任何独立方复核过。**
 
 ## 机制继承
 
-测量与评审纪律继承 [20x-loop-rounds/INDEX.md](../20x-loop-rounds/INDEX.md)
+测量纪律继承 [20x-loop-rounds/INDEX.md](../20x-loop-rounds/INDEX.md)
 机制节：单一假设最小修改；Mac 一对粗筛先行；基线/候选交替 A/B ≥6 对取中位
 数，Mac mini 同机仲裁、超当轮实测噪声带才采纳；Linux 仅筛选、特有开销不计
 产品收益；行为等价钉死（黄金摘要/差分模糊/变异电池）；否定清单反查
 （20x INDEX「否定清单」节，勿重复尝试）；布局伪影家族披露口径；归因 harness
 与采纳指标同构（输入规模/缓存命中分布/容器规模/分支短路负载/输入新鲜度）。
-独立评审按 [REVIEW-CHANNEL-PROTOCOL.md](../20x-loop-rounds/REVIEW-CHANNEL-PROTOCOL.md)
-（delegate_task target `{providerInstanceId: "acpRegistry_kimi_code",
-model: "aone/gpt-6.1-sol"}`，只读共享检出；复核是新 delegate_task）。
+**合并门禁（2026-11-30 本人决定变更）：CI 全绿 + 无合并冲突 + head 未变。**
+独立评审**不再是放行条件**；[REVIEW-CHANNEL-PROTOCOL.md](../20x-loop-rounds/REVIEW-CHANNEL-PROTOCOL.md)
+保留为**可选自查**时的通道说明（delegate_task target
+`{providerInstanceId: "acpRegistry_kimi_code", model: "aone/gpt-6.1-sol"}`，
+只读共享检出；复核是新 delegate_task）。
+**测量与正确性纪律不因这次变更而放宽**：A/B 对数、当轮噪声带判据、字节级 oracle、
+变异电池、不改夹具/语义等红线全部照旧；**也不得把未做过的评审写成做过**。
 
 测量环境：Linux=Alibaba Cloud Linux 3 x86_64，Swift 6.3.3 AL2，
 `PATH=$HOME/.local/swift/6.3.3/usr/bin`。Mac=`ssh -o BatchMode=yes mac-mini`
