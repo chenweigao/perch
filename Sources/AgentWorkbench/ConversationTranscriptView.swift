@@ -512,7 +512,13 @@ private final class ConversationDocumentView: NSView {
     private var suspended = false
     private var preparingInitialViewport = false
     private var waitsForInitialPosition = false
-    private var contents: [ConversationEntryView] = []
+    private var contents: [ConversationEntryView] = [] {
+        didSet { spacingAfterCache = nil }
+    }
+    /// `spacing(after:)` reads only `contents` elements, and every input it touches is a
+    /// value type, so the whole array is a pure function of `contents`. Scrolling changes
+    /// heights, not contents, yet the offsets rebuild used to re-map it every pass.
+    private var spacingAfterCache: [CGFloat]?
     private var contentIdentity: ConversationContentIdentity?
     private var indices: [String: Int] = [:]
     private var navigation: [ConversationTurnSummary] = []
@@ -1104,7 +1110,25 @@ private final class ConversationDocumentView: NSView {
         defer { NavigationRenderMetrics.record("row_geometry", since: start) }
         #endif
         laidOutRange = nil
-        geometry = ConversationRowGeometry(heights: heights, spacingAfter: contents.indices.map(spacing(after:)))
+        let spacingAfter: [CGFloat]
+        if let cached = spacingAfterCache, cached.count == contents.count {
+            spacingAfter = cached
+            #if TRANSCRIPT_CHECKS
+            NavigationRenderMetrics.count("row_spacing_cache_hit")
+            if ProcessInfo.processInfo.environment["PERCH_SPACING_CACHE_VERIFY"] == "1" {
+                let fresh = contents.indices.map(spacing(after:))
+                precondition(fresh == cached, "spacing cache diverged from a fresh map")
+                NavigationRenderMetrics.count("row_spacing_cache_verified")
+            }
+            #endif
+        } else {
+            spacingAfter = contents.indices.map(spacing(after:))
+            spacingAfterCache = spacingAfter
+            #if TRANSCRIPT_CHECKS
+            NavigationRenderMetrics.count("row_spacing_cache_miss")
+            #endif
+        }
+        geometry = ConversationRowGeometry(heights: heights, spacingAfter: spacingAfter)
     }
     private func spacing(after index: Int) -> CGFloat {
         guard index + 1 < contents.count else { return ReplyStyle.entrySpacing }
