@@ -363,12 +363,23 @@ public enum ReplyDocument {
         offsets.reserveCapacity(eligible.count)
         lengths.reserveCapacity(eligible.count)
         var joined = ""
+        // The offset is accumulated, NOT recomputed as `joined.utf16.count` each iteration.
+        // The first version of this candidate did recompute it, which is O(length of the join
+        // so far) per run and therefore O(n^2) per block; on the link-dense arm that alone cost
+        // more than the detector calls it was meant to save, and the candidate measured SLOWER
+        // than base. Caught by the A/B rather than by reading the code.
+        var offset = 0
+        let separatorLength = (linkBatchSeparator as NSString).length
         for (slot, index) in eligible.enumerated() {
-            if slot > 0 { joined += linkBatchSeparator }
-            offsets.append(joined.utf16.count)
+            if slot > 0 {
+                joined += linkBatchSeparator
+                offset += separatorLength
+            }
+            offsets.append(offset)
             let length = (runs[index].text as NSString).length
             lengths.append(length)
             joined += runs[index].text
+            offset += length
         }
 
         let matches = linkMatches(in: joined, memo: memo)
@@ -381,20 +392,29 @@ public enum ReplyDocument {
         // Bucket each match into its run, in the order the detector returned them, so each
         // bucket is still ascending by location and the shared splitter can consume it as-is.
         var buckets: [[(range: NSRange, url: URL)]] = Array(repeating: [], count: eligible.count)
+        // Matches come back in ascending location order, so the owning run is found by advancing
+        // a cursor instead of rescanning every offset for every match. The first version rescanned,
+        // which is O(matches x runs) per block. The cursor's precondition is CHECKED, not assumed:
+        // a match that starts before the previous one, or that starts before the cursor's run,
+        // abandons the group, so a detector that ever returned unsorted matches would fall back to
+        // the per-run path rather than silently bucket a match into the wrong run.
+        var cursor = 0
+        var previousStart = 0
         for match in matches {
             let start = match.range.location
             let end = start + match.range.length
-            var slot = -1
-            for (candidate, offset) in offsets.enumerated()
-            where start >= offset && start < offset + lengths[candidate] {
-                slot = candidate
-                break
+            guard start >= previousStart else { return nil }
+            previousStart = start
+            while cursor < offsets.count && start >= offsets[cursor] + lengths[cursor] {
+                cursor += 1
             }
             // A match that starts in no run, or that runs past the end of the run it starts in,
             // crossed a separator. Abandon the whole group rather than emit a partial result.
-            guard slot >= 0, end <= offsets[slot] + lengths[slot] else { return nil }
-            buckets[slot].append((NSRange(location: start - offsets[slot], length: match.range.length),
-                                  match.url))
+            guard cursor < offsets.count,
+                  start >= offsets[cursor],
+                  end <= offsets[cursor] + lengths[cursor] else { return nil }
+            buckets[cursor].append((NSRange(location: start - offsets[cursor], length: match.range.length),
+                                    match.url))
         }
 
         var result: [ReplyInline] = []
