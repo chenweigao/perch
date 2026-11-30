@@ -206,9 +206,12 @@ round 3/4/5/6/8/11/12 是归因/裁决/可行性轮，**不计入**）。
 **产品 diff 0 行**。
 **「技术上可合并」这句是绑定 head 的、且已经陈旧**：CI **15/15 SUCCESS + `mergeable=MERGEABLE` +
 `mergeStateStatus=CLEAN`** 是在 head **`6a290306`** 上实测的（收据 `ci-watch-6a290306.log`）；
-其后 head 又前进过两次（round 11–13 记录与终态段更正的 `54bdaba0`、
-本节评审缺口披露的 `db9ab02b`），**这两个 head 上的 CI 未重新核验**
-（推送 `db9ab02b` 后即时读到的是 `mergeable=MERGEABLE` / `mergeStateStatus=UNSTABLE`，即 CI 尚在跑）。
+其后 head 又前进过若干次（round 11–13 记录、终态段更正、本节两条披露），
+**这些 head 上的 CI 一项都没有重新核验**；`db9ab02b` 推送后即时读到的是
+`mergeable=MERGEABLE` / `mergeStateStatus=UNSTABLE`（CI 尚在跑）。
+**本文件刻意不写「现行 head」的具体 sha**——每写一次就因该提交本身而立即陈旧，
+这正是评审 R7-4 要求「实施指针而非声明指针」的形状；
+现行 head 一律以 `git ls-remote origin refs/heads/docs/struct-8-global-memo-20261129` 为准。
 **由于本 PR 不会合并，未再花一轮去重测 CI**；若日后要合并，须在当时的 exact head 上重测三项。但独立评审在 **18 轮派发里从未返回 CLEAN**（**16 次 FINDINGS** + run 13 截断作废 +
 run 16 首线程基础设施失败），而合并门禁要求两条判决通道都通过，**该判据未被放宽**。
 评审 run 18 明确裁定：我公开设定的「run 18 是最后一轮」**不是逃避**，
