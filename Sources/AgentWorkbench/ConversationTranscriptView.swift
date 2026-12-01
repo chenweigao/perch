@@ -552,6 +552,14 @@ private final class ConversationDocumentView: NSView {
     private var publicationScheduled = false
     private weak var observedClip: NSClipView?
     private var boundsObserver: NSObjectProtocol?
+    /// Rows kept warm behind and ahead of the viewport. A back-and-forth drag re-enters
+    /// rows it just left, so this margin - not the forward buffer - is what decides whether
+    /// a direction reversal starts cold. Pure reuse: no extra views, no preloading.
+    private static let rowRetentionMargin: Int = {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: "PerchRowRetention") != nil else { return 12 }
+        return max(0, defaults.integer(forKey: "PerchRowRetention"))
+    }()
     var totalHeight: CGFloat { geometry.totalHeight }
     private var findObserver: NSObjectProtocol?
     private var highlightObserver: NSObjectProtocol?
@@ -1354,7 +1362,7 @@ private final class ConversationDocumentView: NSView {
         mounted = nextMounted
         laidOutRange = nextRange
         if highlight != nil { applyFindHighlights() }
-        let retained = geometry.retainedRows(around: nextRange)
+        let retained = geometry.retainedRows(around: nextRange, margin: Self.rowRetentionMargin)
         var retired: [ConversationEntryController] = []
         for id in Array(controllers.keys) where !mounted.contains(id) {
             if let row = indices[id], retained.contains(row) { continue }

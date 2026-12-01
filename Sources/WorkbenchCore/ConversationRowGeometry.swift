@@ -32,8 +32,9 @@ public struct ConversationRowGeometry {
     }
     /// Retain nearby hosts for direction reversals, without accumulating every
     /// row ever visited. This reserves no extra views and does not preload rows.
-    public func retainedRows(around visible: Range<Int>) -> Range<Int> {
-        max(0, visible.lowerBound - 12)..<min(heights.count, visible.upperBound + 12)
+    public func retainedRows(around visible: Range<Int>, margin: Int = 12) -> Range<Int> {
+        let m = max(0, margin)
+        return max(0, visible.lowerBound - m)..<min(heights.count, visible.upperBound + m)
     }
     private func boundary(_ precedes: (Int) -> Bool) -> Int {
         var lower = 0, upper = offsets.count
