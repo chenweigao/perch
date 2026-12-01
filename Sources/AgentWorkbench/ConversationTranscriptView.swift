@@ -552,6 +552,17 @@ private final class ConversationDocumentView: NSView {
     private var publicationScheduled = false
     private weak var observedClip: NSClipView?
     private var boundsObserver: NSObjectProtocol?
+    /// Round-17 measured that removing prefetch during a live drag lowers the mean but
+    /// raises the worst step (+83.8%, 3/4 pairs), because prefetch was smoothing the
+    /// arrival of cold rows. This override lets the live-drag prefetch be swept in both
+    /// directions on one binary. Absent key = existing behaviour, unchanged.
+    private var isLiveScrolling = false
+    private var liveScrollObservers: [NSObjectProtocol] = []
+    private static let liveScrollPrefetchOverride: CGFloat? = {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: "PerchLiveScrollPrefetch") != nil else { return nil }
+        return CGFloat(defaults.double(forKey: "PerchLiveScrollPrefetch"))
+    }()
     var totalHeight: CGFloat { geometry.totalHeight }
     private var findObserver: NSObjectProtocol?
     private var highlightObserver: NSObjectProtocol?
@@ -1219,6 +1230,10 @@ private final class ConversationDocumentView: NSView {
             }
             lastScrollOrigin = visible.minY
         }
+        if isLiveScrolling, let fraction = Self.liveScrollPrefetchOverride {
+            preloadsScrollEdges = fraction > 0
+            forwardBufferFraction = fraction
+        }
         let margin = preloadsScrollEdges ? min(96, visible.height / 4) : 0
         var mountRect = visible.insetBy(dx: 0, dy: -margin)
         mountRect.size.height += min(visible.height, ReplyStyle.readingWidth) * forwardBufferFraction
@@ -1473,6 +1488,7 @@ private final class ConversationDocumentView: NSView {
         // Commit the visible rows first. Prepare a small strip below them on
         // the next turn only if the reader is still looking at that page.
         if needsInitialBuffer, !suspended, !preparingInitialViewport, restoreTarget == nil,
+           !(isLiveScrolling && Self.liveScrollPrefetchOverride == 0),
            let end = laidOutRange?.upperBound,
            end < contents.count, measuredSizes[contents[end].entry.id] == nil {
             needsInitialBuffer = false
@@ -1563,6 +1579,26 @@ private final class ConversationDocumentView: NSView {
             self?.saveReadingPosition()
             self?.loadEarlierIfNearTop()
         }
+        observeLiveScroll()
+    }
+    /// Only wheel/trackpad/scrollbar drags post these; programmatic jumps, reveal and
+    /// restore pins do not, so the override never touches those paths.
+    private func observeLiveScroll() {
+        let center = NotificationCenter.default
+        for observer in liveScrollObservers { center.removeObserver(observer) }
+        liveScrollObservers = []
+        guard let scroll = enclosingScrollView else { return }
+        liveScrollObservers.append(center.addObserver(
+            forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: nil
+        ) { [weak self] _ in self?.isLiveScrolling = true })
+        liveScrollObservers.append(center.addObserver(
+            forName: NSScrollView.didEndLiveScrollNotification, object: scroll, queue: nil
+        ) { [weak self] _ in
+            guard let self, self.isLiveScrolling else { return }
+            self.isLiveScrolling = false
+            self.needsInitialBuffer = true
+            self.refreshVisibleRows(source: .viewport)
+        })
     }
     /// Wheel, trackpad and scrollbar moves flow through this bounds stream, but
     /// so do content growth, restore pins and reveal jumps. Only a recent reader
@@ -1605,6 +1641,7 @@ private final class ConversationDocumentView: NSView {
         if let findObserver { NotificationCenter.default.removeObserver(findObserver) }
         if let highlightObserver { NotificationCenter.default.removeObserver(highlightObserver) }
         if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+        for observer in liveScrollObservers { NotificationCenter.default.removeObserver(observer) }
     }
 }
 
