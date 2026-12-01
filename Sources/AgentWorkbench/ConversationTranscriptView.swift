@@ -552,6 +552,16 @@ private final class ConversationDocumentView: NSView {
     private var publicationScheduled = false
     private weak var observedClip: NSClipView?
     private var boundsObserver: NSObjectProtocol?
+    /// Speculative prefetch (edge margin, forward buffer, next-turn strip) mounts and
+    /// measures rows the reader has not reached. During a live drag that work competes
+    /// with the frames the reader is actually watching, so it waits for the drag to end.
+    private var isLiveScrolling = false
+    private var liveScrollObservers: [NSObjectProtocol] = []
+    private static let defersPrefetchWhileLiveScrolling: Bool = {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: "PerchLiveScrollDeferral") != nil else { return true }
+        return defaults.bool(forKey: "PerchLiveScrollDeferral")
+    }()
     var totalHeight: CGFloat { geometry.totalHeight }
     private var findObserver: NSObjectProtocol?
     private var highlightObserver: NSObjectProtocol?
@@ -1219,6 +1229,10 @@ private final class ConversationDocumentView: NSView {
             }
             lastScrollOrigin = visible.minY
         }
+        if isLiveScrolling, Self.defersPrefetchWhileLiveScrolling {
+            preloadsScrollEdges = false
+            forwardBufferFraction = 0
+        }
         let margin = preloadsScrollEdges ? min(96, visible.height / 4) : 0
         var mountRect = visible.insetBy(dx: 0, dy: -margin)
         mountRect.size.height += min(visible.height, ReplyStyle.readingWidth) * forwardBufferFraction
@@ -1473,6 +1487,7 @@ private final class ConversationDocumentView: NSView {
         // Commit the visible rows first. Prepare a small strip below them on
         // the next turn only if the reader is still looking at that page.
         if needsInitialBuffer, !suspended, !preparingInitialViewport, restoreTarget == nil,
+           !(isLiveScrolling && Self.defersPrefetchWhileLiveScrolling),
            let end = laidOutRange?.upperBound,
            end < contents.count, measuredSizes[contents[end].entry.id] == nil {
             needsInitialBuffer = false
@@ -1563,6 +1578,29 @@ private final class ConversationDocumentView: NSView {
             self?.saveReadingPosition()
             self?.loadEarlierIfNearTop()
         }
+        observeLiveScroll()
+    }
+    /// Only wheel/trackpad/scrollbar drags post these; programmatic jumps and restore
+    /// pins do not, so the deferral never delays a reveal or a restoration.
+    private func observeLiveScroll() {
+        let center = NotificationCenter.default
+        for observer in liveScrollObservers { center.removeObserver(observer) }
+        liveScrollObservers = []
+        guard let scroll = enclosingScrollView else { return }
+        liveScrollObservers.append(center.addObserver(
+            forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: nil
+        ) { [weak self] _ in
+            self?.isLiveScrolling = true
+        })
+        liveScrollObservers.append(center.addObserver(
+            forName: NSScrollView.didEndLiveScrollNotification, object: scroll, queue: nil
+        ) { [weak self] _ in
+            guard let self, self.isLiveScrolling else { return }
+            self.isLiveScrolling = false
+            // Pay the deferred prefetch now that the reader has stopped moving.
+            self.needsInitialBuffer = true
+            self.refreshVisibleRows(source: .viewport)
+        })
     }
     /// Wheel, trackpad and scrollbar moves flow through this bounds stream, but
     /// so do content growth, restore pins and reveal jumps. Only a recent reader
@@ -1605,6 +1643,7 @@ private final class ConversationDocumentView: NSView {
         if let findObserver { NotificationCenter.default.removeObserver(findObserver) }
         if let highlightObserver { NotificationCenter.default.removeObserver(highlightObserver) }
         if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+        for observer in liveScrollObservers { NotificationCenter.default.removeObserver(observer) }
     }
 }
 
