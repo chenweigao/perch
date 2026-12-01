@@ -552,6 +552,16 @@ private final class ConversationDocumentView: NSView {
     private var publicationScheduled = false
     private weak var observedClip: NSClipView?
     private var boundsObserver: NSObjectProtocol?
+    /// Opt-in drag pacing recorder. The synthetic fixture runs on a 1x 60Hz display and
+    /// does not reproduce the reported drag lag, so the only trustworthy evidence is the
+    /// reader's own machine. Records TIMINGS ONLY - no message text, ids or session data.
+    private var hitchEnabled: Bool { UserDefaults.standard.bool(forKey: "PerchScrollHitchLog") }
+    private var liveScrolling = false
+    private var hitchObservers: [NSObjectProtocol] = []
+    private var lastScrollTick: CFTimeInterval = 0
+    private var dragGaps: [Double] = []
+    private var dragWork: [Double] = []
+    private var dragStart: CFTimeInterval = 0
     var totalHeight: CGFloat { geometry.totalHeight }
     private var findObserver: NSObjectProtocol?
     private var highlightObserver: NSObjectProtocol?
@@ -1558,11 +1568,78 @@ private final class ConversationDocumentView: NSView {
         ) { [weak self] _ in
             // A content resize can move the clip after drawing has already been
             // scheduled. Mount the new range in this geometry transaction.
-            self?.refreshVisibleRows(source: .clipBounds)
-            self?.viewport?.refresh()
-            self?.saveReadingPosition()
-            self?.loadEarlierIfNearTop()
+            guard let self else { return }
+            let t0 = self.hitchEnabled && self.liveScrolling ? CACurrentMediaTime() : 0
+            if t0 > 0 {
+                if self.lastScrollTick > 0 { self.dragGaps.append((t0 - self.lastScrollTick) * 1000) }
+                self.lastScrollTick = t0
+            }
+            self.refreshVisibleRows(source: .clipBounds)
+            self.viewport?.refresh()
+            self.saveReadingPosition()
+            self.loadEarlierIfNearTop()
+            if t0 > 0 { self.dragWork.append((CACurrentMediaTime() - t0) * 1000) }
         }
+        observeDragPacing()
+    }
+    private func observeDragPacing() {
+        let center = NotificationCenter.default
+        for o in hitchObservers { center.removeObserver(o) }
+        hitchObservers = []
+        guard let scroll = enclosingScrollView else { return }
+        hitchObservers.append(center.addObserver(
+            forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: nil
+        ) { [weak self] _ in
+            guard let self, self.hitchEnabled else { return }
+            self.liveScrolling = true
+            self.dragGaps = []; self.dragWork = []
+            self.lastScrollTick = 0; self.dragStart = CACurrentMediaTime()
+        })
+        hitchObservers.append(center.addObserver(
+            forName: NSScrollView.didEndLiveScrollNotification, object: scroll, queue: nil
+        ) { [weak self] _ in
+            guard let self, self.liveScrolling else { return }
+            self.liveScrolling = false
+            self.writeDragPacing()
+        })
+    }
+    /// Timings only. Written where the reader can hand it back without sharing content.
+    private func writeDragPacing() {
+        let gaps = dragGaps.sorted(), work = dragWork.sorted()
+        guard gaps.count >= 8 else { return }
+        func q(_ xs: [Double], _ p: Double) -> Double {
+            xs.isEmpty ? 0 : xs[min(xs.count - 1, Int(p * Double(xs.count - 1)))]
+        }
+        let period = 1000.0 / Double(window?.screen?.maximumFramesPerSecond ?? 60)
+        let record: [String: Any] = [
+            "at": ISO8601DateFormatter().string(from: Date()),
+            "events": gaps.count,
+            "duration_ms": (CACurrentMediaTime() - dragStart) * 1000,
+            "display_period_ms": period,
+            "backing_scale": Double(window?.backingScaleFactor ?? 0),
+            "max_fps": window?.screen?.maximumFramesPerSecond ?? 0,
+            "gap_median_ms": q(gaps, 0.5), "gap_p95_ms": q(gaps, 0.95),
+            "gap_p99_ms": q(gaps, 0.99), "gap_max_ms": gaps.last ?? 0,
+            "gaps_over_2_periods": gaps.filter { $0 > period * 2 }.count,
+            "gaps_over_50ms": gaps.filter { $0 > 50 }.count,
+            "work_median_ms": q(work, 0.5), "work_p95_ms": q(work, 0.95),
+            "work_p99_ms": q(work, 0.99), "work_max_ms": work.last ?? 0,
+            "rows": contents.count,
+        ]
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/Perch", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("scroll-hitch.jsonl")
+        guard var line = try? JSONSerialization.data(withJSONObject: record) else { return }
+        line.append(contentsOf: Array("\n".utf8))
+        if !FileManager.default.fileExists(atPath: file.path) {
+            try? line.write(to: file)
+            return
+        }
+        guard let handle = try? FileHandle(forWritingTo: file) else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: line)
     }
     /// Wheel, trackpad and scrollbar moves flow through this bounds stream, but
     /// so do content growth, restore pins and reveal jumps. Only a recent reader
@@ -1605,6 +1682,7 @@ private final class ConversationDocumentView: NSView {
         if let findObserver { NotificationCenter.default.removeObserver(findObserver) }
         if let highlightObserver { NotificationCenter.default.removeObserver(highlightObserver) }
         if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+        for o in hitchObservers { NotificationCenter.default.removeObserver(o) }
     }
 }
 
