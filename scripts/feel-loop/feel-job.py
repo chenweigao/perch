@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shutil
 import signal
 import struct
@@ -494,14 +495,19 @@ BUCKETS = [
 
 GENERIC_FRAMES = ("main", "<deduplicated_symbol>", "thunk for", "reabstraction thunk", "partial apply for thunk",
                   "specialized static MainActor.assumeIsolated", "static MainActor.assumeIsolated", "merged ")
-FIXTURE_MARKERS = ("Feel", "Navigation", "VirtualDisplayProbe", "FrameSampler")
+# Whole type names of the fixture and its probes. A bare "Navigation" substring would
+# also drop product types such as ConversationTurnNavigation.
+FIXTURE_TYPES = re.compile(
+    r"\b(Feel[A-Z]\w*|Navigation(Runner|Model|PreviewApp|Delegate|Root|Host|Conversation|Row|History|Marker|"
+    r"Error|RenderMetrics)|VirtualDisplayProbe|FrameSampler|JointInteractionPreview|SelectionMarker|ListMarker|"
+    r"ContentMarker|ParagraphExperiment\w*|ToolCardExperiment\w*|DisclosureAnimationProbe)\b")
 
 
 def product_frame(name):
     """A frame from product code: not the fixture, not a compiler thunk or the entry point."""
     if name.startswith(GENERIC_FRAMES) or name in ("main", "start"):
         return False
-    return not any(marker in name for marker in FIXTURE_MARKERS)
+    return FIXTURE_TYPES.search(name) is None
 
 
 def attribute(xml_path, window):
