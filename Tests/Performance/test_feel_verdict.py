@@ -26,8 +26,9 @@ def job_dir(root, base, cand, *, target="S1", guards=("S1",), pairs=8, gates=Non
         for arm, centres in (("base", base), ("cand", cand)):
             for scenario in scenarios:
                 metrics = {name: centres.get(name, 10.0) * (1 + rng.uniform(-0.015, 0.015)) for name in METRICS}
-                metrics["doc_height_settled"] = 812345.0
-                runs.append({"pair": pair, "arm": arm, "scenario": scenario, "status": "passed", "metrics": metrics})
+                metrics["doc_height_settled"] = 812345.0 + rng.uniform(0, 200)
+                runs.append({"pair": pair, "arm": arm, "scenario": scenario, "status": "passed", "metrics": metrics,
+                             "detail": {"input_mode": "send", "momentum": "emulated-as-drag"}})
     if edit:
         edit(runs)
     (root / "job.json").write_text(json.dumps({"job": "feel-test", "base_sha": "a" * 40, "cand_sha": "b" * 40,
@@ -35,6 +36,7 @@ def job_dir(root, base, cand, *, target="S1", guards=("S1",), pairs=8, gates=Non
     (root / "runs.jsonl").write_text("\n".join(json.dumps(run) for run in runs) + "\n")
     (root / "gates.json").write_text(json.dumps(gates if gates is not None else
                                                 {"build": {"passed": True}, "checks": {"passed": True},
+                                                 "layout": {"identical": True, "rows": 480},
                                                  "visual": {"identical": True, "differing_pixels": 0}}))
     return root
 
@@ -90,7 +92,8 @@ class FeelVerdictTests(unittest.TestCase):
         self.assertEqual(verdict["decision"], "inconclusive", verdict["reason"])
 
     def test_visual_difference_fails_the_gate(self):
-        gates = {"build": {"passed": True}, "checks": {"passed": True}, "visual": {"identical": False, "differing_pixels": 42}}
+        gates = {"build": {"passed": True}, "checks": {"passed": True}, "layout": {"identical": True},
+                 "visual": {"identical": False, "differing_pixels": 42}}
         verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 14.0}, gates=gates))
         self.assertEqual(verdict["decision"], "gate_fail")
         self.assertIn("visual", verdict["reason"])
@@ -119,14 +122,28 @@ class FeelVerdictTests(unittest.TestCase):
         verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 14.0}, edit=poison))
         self.assertEqual(verdict["decision"], "gate_fail")
 
-    def test_doc_height_change_fails_the_gate(self):
+    def test_layout_difference_fails_the_gate(self):
+        gates = {"build": {"passed": True}, "checks": {"passed": True}, "visual": {"identical": True},
+                 "layout": {"identical": False, "differing_rows": 3}}
+        verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 14.0}, gates=gates))
+        self.assertEqual(verdict["decision"], "gate_fail")
+        self.assertIn("layout", verdict["reason"])
+
+    def test_run_doc_heights_do_not_gate(self):
+        # Trajectories measure different rows, so final heights vary run to run.
         def grow(runs):
             for run in runs:
                 if run["arm"] == "cand":
-                    run["metrics"]["doc_height_settled"] += 40
+                    run["metrics"]["doc_height_settled"] += 90
         verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 14.0}, edit=grow))
+        self.assertEqual(verdict["decision"], "adopt", verdict["reason"])
+
+    def test_mixed_input_paths_fail_the_gate(self):
+        def mix(runs):
+            runs[5]["detail"]["input_mode"] = "view"
+        verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 14.0}, edit=mix))
         self.assertEqual(verdict["decision"], "gate_fail")
-        self.assertIn("doc heights", verdict["reason"])
+        self.assertIn("input paths", verdict["reason"])
 
     def test_scenario_without_hitches_cannot_be_adopted(self):
         verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 0.0}, {"hitch_ms_per_s": 0.0}))
@@ -144,7 +161,7 @@ class FeelVerdictTests(unittest.TestCase):
         table = VERDICT.markdown(verdict)
         self.assertIn("**Verdict: adopt**", table)
         self.assertIn("hitch_ms_per_s (primary)", table)
-        self.assertIn("Gates: build pass, checks pass, visual pass, doc_height pass", table)
+        self.assertIn("Gates: build pass, checks pass, layout pass, visual pass, input pass", table)
 
     def test_unreadable_job_becomes_gate_fail(self):
         out = self.root / "verdict.json"

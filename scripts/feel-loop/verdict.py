@@ -9,10 +9,15 @@ Job directory layout (written by the A/B job on the measurement Mac):
   job.json    {"job", "base_sha", "cand_sha", "target": "S1", "guards": ["S1"], "pairs": 8}
   runs.jsonl  one line per run:
               {"pair": 0, "arm": "base" | "cand", "scenario": "S1", "status": "passed",
-               "metrics": {"hitch_ms_per_s": 12.3, "p99_gap_ms": 17.1, ...,
-                           "doc_height_settled": 812345.0}}
+               "metrics": {"hitch_ms_per_s": 12.3, "p99_gap_ms": 17.1, ...},
+               "detail": {"input_mode": "send", "momentum": "emulated-as-drag", ...}}
   gates.json  {"build": {"passed": true}, "checks": {"passed": true},
+               "layout": {"identical": true, "rows": 480},
                "visual": {"identical": true, "differing_pixels": 0}}
+
+A run's final document height depends on which rows its trajectory happened to
+measure, so it is not compared run by run; the layout gate walks the whole
+document once per arm and compares every row height instead.
 
 Every metric is lower-is-better. Decisions:
 
@@ -20,11 +25,12 @@ Every metric is lower-is-better. Decisions:
                 median, |median delta| > base noise band (max - min of the base
                 arm), and at least 75% of pairs improved; no guard metric shows an
                 established regression (the mirror of the same three tests);
-                doc heights equal; visual identical; build and checks passed.
+                layout identical; visual identical; build and checks passed; every
+                run used the same input path.
   inconclusive  the median delta is an improvement but a test above fails.
   reject        no improvement, or an established guard regression.
-  gate_fail     missing or failed runs, unequal doc heights, a visual
-                difference, or a failed build or check.
+  gate_fail     missing or failed runs, a layout or visual difference, runs on
+                different input paths, or a failed build or check.
 
 Usage:
   verdict.py <job-dir | job-name> --out verdict.json
@@ -43,7 +49,6 @@ TARGET_GUARDS = ["p99_gap_ms", "worst_gap_ms", "main_ms_per_frame", "rss_mb"]
 SCENARIO_GUARDS = [PRIMARY, "p99_gap_ms"]
 MIN_RELATIVE = 0.03
 MIN_SHARE = 0.75
-DOC_HEIGHT_TOLERANCE = 0.5
 DEFAULT_JOBS = "~/code/docs/2026-12-02-perch-feel-loop/evidence/jobs"
 
 
@@ -121,22 +126,12 @@ def established(stats, direction):
             and count >= math.ceil(MIN_SHARE * stats["pairs"]))
 
 
-def doc_height_gate(runs, scenarios, pairs):
-    mismatches = []
-    for scenario in scenarios:
-        heights = {}
-        for run in runs:
-            if run.get("scenario") == scenario:
-                metrics = run.get("metrics") or {}
-                height = metrics.get("doc_height_settled", metrics.get("doc_height"))
-                heights[(run.get("pair"), run.get("arm"))] = height
-        for index in range(pairs):
-            base, cand = heights.get((index, "base")), heights.get((index, "cand"))
-            if not (finite(base) and finite(cand)):
-                mismatches.append(f"{scenario} pair={index}: missing doc height")
-            elif abs(base - cand) > DOC_HEIGHT_TOLERANCE:
-                mismatches.append(f"{scenario} pair={index}: base={base} cand={cand}")
-    return {"passed": not mismatches, "mismatches": mismatches[:10]}
+def input_gate(runs, scenarios):
+    """Every measured run must have reached the transcript through the same input path."""
+    paths = {(((run.get("detail") or {}).get("input_mode")), ((run.get("detail") or {}).get("momentum")))
+             for run in runs if run.get("scenario") in scenarios}
+    return {"passed": len(paths) == 1 and None not in next(iter(paths), (None,)),
+            "paths": sorted("%s/%s" % path for path in paths)}
 
 
 def decide(job, runs, gates):
@@ -153,14 +148,17 @@ def decide(job, runs, gates):
     for name in ("build", "checks"):
         if (gates.get(name) or {}).get("passed") is not True:
             failed.append(f"{name} did not pass")
+    if (gates.get("layout") or {}).get("identical") is not True:
+        failed.append("document layout differs or was not checked")
     if (gates.get("visual") or {}).get("identical") is not True:
         failed.append("visual output differs or was not checked")
-    result["gates"] = {"build": gates.get("build"), "checks": gates.get("checks"), "visual": gates.get("visual")}
+    result["gates"] = {"build": gates.get("build"), "checks": gates.get("checks"),
+                       "layout": gates.get("layout"), "visual": gates.get("visual")}
     try:
-        heights = doc_height_gate(runs, scenarios, pairs)
-        result["gates"]["doc_height"] = heights
-        if not heights["passed"]:
-            failed.append("doc heights differ between arms")
+        path = input_gate(runs, scenarios)
+        result["gates"]["input"] = path
+        if not path["passed"]:
+            failed.append("runs used different input paths: " + ", ".join(path["paths"]))
         primary = compare(*paired(runs, target, PRIMARY, pairs))
         guards = []
         for scenario in scenarios:
@@ -213,7 +211,8 @@ def markdown(verdict):
     gates = verdict.get("gates") or {}
     lines += ["", "Gates: " + ", ".join(
         f"{name} {'pass' if (gates.get(name) or {}).get(key) is True else 'FAIL'}"
-        for name, key in (("build", "passed"), ("checks", "passed"), ("visual", "identical"), ("doc_height", "passed")))]
+        for name, key in (("build", "passed"), ("checks", "passed"), ("layout", "identical"), ("visual", "identical"),
+                          ("input", "passed")))]
     return "\n".join(lines)
 
 

@@ -24,6 +24,12 @@ outside="$(printf '%s\n' "$changed" | grep -vE '^(Sources/|Tests/)' | head -5)"
 new_sources="$(git ls-files --others --exclude-standard -- Sources/ | head -3)"
 [ -z "$new_sources" ] || fail "adds new source files (preview build lists would need edits): $(echo $new_sources)"
 
+# FeelBench only measures what the navigation fixture compiles: WorkbenchCore and
+# the AgentWorkbench files listed in scripts/build-navigation-preview.sh.
+compiled="$(grep -oE 'Sources/AgentWorkbench/[A-Za-z0-9_]+\.swift' scripts/build-navigation-preview.sh | sort -u)"
+unmeasured="$(printf '%s\n' "$changed" | grep '^Sources/' | grep -v '^Sources/WorkbenchCore/' | grep -vxF "$compiled" | head -5)"
+[ -z "$unmeasured" ] || fail "FeelBench does not compile these files, so an A/B cannot measure them: $(echo $unmeasured)"
+
 # Product code must not read the environment: no benchmark detection, no new switches.
 if git diff "$merge_base" -- Sources/ | grep -E '^\+[^+]' | grep -qE 'processInfo\.environment|getenv\(|NAVIGATION_|WORKBENCH_BENCH|FEELBENCH|PERCH_[A-Z_]*BENCH'; then
     fail "product code reads the environment or a benchmark variable"
