@@ -19,15 +19,24 @@ A run's final document height depends on which rows its trajectory happened to
 measure, so it is not compared run by run; the layout gate walks the whole
 document once per arm and compares every row height instead.
 
-Every metric is lower-is-better. Decisions:
+Every metric is lower-is-better. The noise band is the base arm's interquartile
+range: unlike max - min it does not widen as pairs are added, so a 16-pair
+retest is not judged against a wider band than the 8-pair run. Simulated with
+the S1 baseline's run-to-run spread (sd 4.8%), this rule adopts 1.4% of A/A
+jobs and 66% / 86% of true 8% / 10% improvements. Decisions:
 
-  adopt         target primary metric: median paired delta <= -3% of the base
-                median, |median delta| > base noise band (max - min of the base
-                arm), and at least 75% of pairs improved; no guard metric shows an
-                established regression (the mirror of the same three tests);
-                layout identical; visual identical; build and checks passed; every
-                run used the same input path.
-  inconclusive  the median delta is an improvement but a test above fails.
+  adopt         either path below, with no established guard regression, the
+                layout, visual and input gates passed and build and checks passed.
+    by hitch    target primary metric: median paired delta <= -3% of the base
+                median, |median delta| > base noise band (interquartile range of
+                the base arm), and at least 7 of 8 pairs improved (14 of 16).
+    by work     the same three tests on main_ms_per_frame (main-thread busy time
+                per frame, run-to-run sd about 0.5%), and the primary metric's
+                median paired delta is not worse. Hitch time per second varies
+                about 8% run to run on S1 and S2, so a 3% cut in main-thread work
+                is visible here long before it is in the hitch count.
+                A guard regression is the mirror of the three tests.
+  inconclusive  a median delta (hitch or work) is an improvement but a test above fails.
   reject        no improvement, or an established guard regression.
   gate_fail     missing or failed runs, a layout or visual difference, runs on
                 different input paths, or a failed build or check.
@@ -45,10 +54,11 @@ import sys
 from pathlib import Path
 
 PRIMARY = "hitch_ms_per_s"
+WORK = "main_ms_per_frame"
 TARGET_GUARDS = ["p99_gap_ms", "worst_gap_ms", "main_ms_per_frame", "rss_mb"]
 SCENARIO_GUARDS = [PRIMARY, "p99_gap_ms"]
 MIN_RELATIVE = 0.03
-MIN_SHARE = 0.75
+MIN_SHARE = 0.875
 DEFAULT_JOBS = "~/code/docs/2026-12-02-perch-feel-loop/evidence/jobs"
 
 
@@ -103,7 +113,8 @@ def compare(base, cand):
     deltas = [c - b for b, c in zip(base, cand)]
     base_median = statistics.median(base)
     median_delta = statistics.median(deltas)
-    band = max(base) - min(base)
+    quartiles = statistics.quantiles(base, n=4, method="inclusive")
+    band = quartiles[2] - quartiles[0]
     relative = median_delta / base_median if base_median > 0 else (0.0 if median_delta == 0 else math.copysign(math.inf, median_delta))
     return {
         "base_median": base_median,
@@ -142,7 +153,7 @@ def decide(job, runs, gates):
     scenarios = [target] + [s for s in job.get("guards", []) if s != target]
     result = {"job": job.get("job"), "base_sha": job.get("base_sha"), "cand_sha": job.get("cand_sha"),
               "target": {"scenario": target, "metric": PRIMARY}, "pairs": pairs,
-              "thresholds": {"min_relative": MIN_RELATIVE, "min_share": MIN_SHARE, "band": "max-min of base arm"}}
+              "thresholds": {"min_relative": MIN_RELATIVE, "min_share": MIN_SHARE, "band": "interquartile range of base arm"}}
 
     failed = []
     for name in ("build", "checks"):
@@ -160,6 +171,7 @@ def decide(job, runs, gates):
         if not path["passed"]:
             failed.append("runs used different input paths: " + ", ".join(path["paths"]))
         primary = compare(*paired(runs, target, PRIMARY, pairs))
+        work = compare(*paired(runs, target, WORK, pairs))
         guards = []
         for scenario in scenarios:
             metrics = TARGET_GUARDS if scenario == target else SCENARIO_GUARDS
@@ -169,8 +181,8 @@ def decide(job, runs, gates):
                 guards.append(stats)
     except JobError as error:
         failed.append(str(error))
-        primary, guards = None, []
-    result["primary"], result["guards"] = primary, guards
+        primary, work, guards = None, None, []
+    result["primary"], result["work"], result["guards"] = primary, work, guards
 
     if failed:
         result.update(decision="gate_fail", reason="; ".join(failed))
@@ -180,22 +192,29 @@ def decide(job, runs, gates):
         worst = [f"{g['scenario']}.{g['metric']} {g['relative_change']:+.1%}" for g in guards if g["regression_established"]]
         result.update(decision="reject", reason="established guard regression: " + ", ".join(worst))
     elif established(primary, -1):
-        result.update(decision="adopt", reason=(
+        result.update(decision="adopt", adopted_by="hitch", reason=(
             f"{target} {PRIMARY} {primary['relative_change']:+.2%}, {primary['improved_pairs']}/{pairs} pairs improved, "
             f"{primary['band_multiple']:.2f}x noise band"))
-    elif primary["median_delta"] < 0:
+    elif established(work, -1) and primary["median_delta"] <= 0:
+        result.update(decision="adopt", adopted_by="work", reason=(
+            f"{target} {WORK} {work['relative_change']:+.2%}, {work['improved_pairs']}/{pairs} pairs improved, "
+            f"{work['band_multiple']:.2f}x noise band; {PRIMARY} {primary['relative_change']:+.2%} (not worse)"))
+    elif primary["median_delta"] < 0 or work["median_delta"] < 0:
         result.update(decision="inconclusive", reason=(
-            f"improvement {primary['relative_change']:+.2%} with {primary['improved_pairs']}/{pairs} pairs and "
-            f"{primary['band_multiple']:.2f}x band does not meet all adopt tests"))
+            f"{PRIMARY} {primary['relative_change']:+.2%} ({primary['improved_pairs']}/{pairs} pairs, "
+            f"{primary['band_multiple']:.2f}x band), {WORK} {work['relative_change']:+.2%} ({work['improved_pairs']}/{pairs} "
+            f"pairs, {work['band_multiple']:.2f}x band): neither meets all adopt tests"))
     else:
-        result.update(decision="reject", reason=f"no improvement: {target} {PRIMARY} {primary['relative_change']:+.2%}")
+        result.update(decision="reject", reason=(
+            f"no improvement: {target} {PRIMARY} {primary['relative_change']:+.2%}, {WORK} {work['relative_change']:+.2%}"))
     return result
 
 
 def markdown(verdict):
     def number(value):
         return "n/a" if value is None else (f"{value:.3f}" if finite(value) else str(value))
-    lines = [f"**Verdict: {verdict['decision']}** ({verdict['reason']})", "",
+    by = f", adopted by {verdict['adopted_by']}" if verdict.get("adopted_by") else ""
+    lines = [f"**Verdict: {verdict['decision']}{by}** ({verdict['reason']})", "",
              f"Job `{verdict.get('job')}`, base `{(verdict.get('base_sha') or '')[:10]}`, "
              f"candidate `{(verdict.get('cand_sha') or '')[:10]}`, {verdict.get('pairs')} alternating pairs.", "",
              "| scenario | metric | base median | cand median | change | improved / worse | x band |",

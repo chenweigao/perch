@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shutil
 import signal
 import struct
@@ -146,8 +147,11 @@ def kill_strays():
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def run_app(job, app, scenario, directory, extra=None, timeout=RUN_TIMEOUT, wrapper=None):
-    """One fresh fixture process; returns feel.json (or a failure record)."""
+def run_app(job, app, scenario, directory, extra=None, timeout=RUN_TIMEOUT, profile=False):
+    """One fresh fixture process; returns feel.json (or a failure record). With
+    profile=True the fixture stops before its scenario (FEEL_PROFILE_HANDSHAKE),
+    Time Profiler attaches to it, and the scenario starts once recording runs.
+    (A process that xctrace launches itself is SIGKILLed after about 11 s here.)"""
     kill_strays()
     time.sleep(1.0)
     directory = Path(directory)
@@ -158,18 +162,51 @@ def run_app(job, app, scenario, directory, extra=None, timeout=RUN_TIMEOUT, wrap
     env.update({"NAVIGATION_AUTORUN": "feel", "FEEL_SCENARIO": scenario, "FEEL_REQUIRE_RIG": "1",
                 "NAVIGATION_VIRTUAL_DISPLAY": "1", "NAVIGATION_AUTOQUIT": "1", "NAVIGATION_RESULTS": str(directory)})
     env.update(extra or {})
+    if profile:
+        env["FEEL_PROFILE_HANDSHAKE"] = "1"
     command = [str(Path(app) / BINARY)]
-    if wrapper:
-        command = wrapper(command, env, directory)
     started = time.time()
+    recorder = None
     with open(directory / "process.log", "w") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        if profile:
+            deadline = time.time() + 150
+            while not (directory / "ready").exists() and process.poll() is None and time.time() < deadline:
+                time.sleep(0.2)
+            if process.poll() is None and (directory / "ready").exists():
+                recorder = subprocess.Popen(["xcrun", "xctrace", "record", "--template", "Time Profiler", "--attach",
+                                             str(process.pid), "--time-limit", "%ds" % timeout,
+                                             "--output", str(directory / "run.trace")],
+                                            stdout=open(directory / "xctrace.log", "w"), stderr=subprocess.STDOUT,
+                                            env=ENV_BASE, start_new_session=True)
+                deadline = time.time() + 45
+                while time.time() < deadline and recorder.poll() is None:
+                    if "Ctrl-C to stop" in (directory / "xctrace.log").read_text(errors="replace"):
+                        break
+                    time.sleep(0.2)
+                time.sleep(1.0)
+                (directory / "go").write_text("go\n")
         try:
             rc = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             rc = "timeout"
+        if recorder is not None:
+            try:
+                recorder.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                recorder.send_signal(signal.SIGINT)
+                try:
+                    recorder.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    recorder.kill()
     seconds = round(time.time() - started, 1)
+    if rc == -9:
+        # Record who killed it: the unified log is only readable from this GUI session.
+        logs = subprocess.run(["log", "show", "--last", "3m", "--style", "compact", "--predicate",
+                               'eventMessage CONTAINS "%d" OR eventMessage CONTAINS[c] "NavigationPreview"' % process.pid],
+                              capture_output=True, text=True, env=ENV_BASE)
+        (directory / "kill-log.txt").write_text((logs.stdout + logs.stderr)[-300000:])
     try:
         result = json.loads((directory / "feel.json").read_text())
     except (OSError, ValueError):
@@ -428,15 +465,6 @@ def baseline(args):
 
 # ---------------------------------------------------------------- attribution
 
-def xctrace_wrapper(command, env, directory):
-    record = ["xcrun", "xctrace", "record", "--template", "Time Profiler", "--time-limit", "240s",
-              "--output", str(directory / "run.trace")]
-    for key in sorted(env):
-        if key.startswith(("NAVIGATION_", "FEEL_")):
-            record += ["--env", "%s=%s" % (key, env[key])]
-    return record + ["--launch", "--"] + command
-
-
 def export_table(job, trace, schema, output):
     rc = job.sh(["xcrun", "xctrace", "export", "--input", str(trace), "--xpath",
                  '/trace-toc/run[@number="1"]/data/table[@schema="%s"]' % schema, "--output", str(output)],
@@ -465,9 +493,26 @@ BUCKETS = [
 ]
 
 
+GENERIC_FRAMES = ("main", "<deduplicated_symbol>", "thunk for", "reabstraction thunk", "partial apply for thunk",
+                  "specialized static MainActor.assumeIsolated", "static MainActor.assumeIsolated", "merged ")
+# Whole type names of the fixture and its probes. A bare "Navigation" substring would
+# also drop product types such as ConversationTurnNavigation.
+FIXTURE_TYPES = re.compile(
+    r"\b(Feel[A-Z]\w*|Navigation(Runner|Model|PreviewApp|Delegate|Root|Host|Conversation|Row|History|Marker|"
+    r"Error|RenderMetrics)|VirtualDisplayProbe|FrameSampler|JointInteractionPreview|SelectionMarker|ListMarker|"
+    r"ContentMarker|ParagraphExperiment\w*|ToolCardExperiment\w*|DisclosureAnimationProbe)\b")
+
+
+def product_frame(name):
+    """A frame from product code: not the fixture, not a compiler thunk or the entry point."""
+    if name.startswith(GENERIC_FRAMES) or name in ("main", "start"):
+        return False
+    return FIXTURE_TYPES.search(name) is None
+
+
 def attribute(xml_path, window):
     """Main-thread Time Profiler samples inside the FeelWindow signpost, by first-match
-    bucket; `unattributed_ms` counts samples whose stack has no app frame at all."""
+    bucket; `unattributed_ms` counts samples whose stack has no product frame."""
     import xml.etree.ElementTree as ET
     root = ET.parse(str(xml_path)).getroot()
     refs = {node.attrib["id"]: node for node in root.iter() if "id" in node.attrib}
@@ -476,6 +521,7 @@ def attribute(xml_path, window):
         return refs[node.attrib["ref"]] if "ref" in node.attrib else node
 
     buckets, app_inclusive, leaves = {}, {}, {}
+    frame_weight, bucket_frames = {}, {}
     main_ms = unattributed = 0.0
     samples = 0
     for row in root.iter("row"):
@@ -496,7 +542,7 @@ def attribute(xml_path, window):
             binary = frame.find("binary")
             if binary is not None and resolve(binary).attrib.get("name") == "NavigationPreview":
                 name = frame.attrib.get("name", "?")
-                if not name.startswith(("FeelRunner", "FeelBench", "FeelFrameClock", "FeelInput", "FeelBusyMeter", "closure")):
+                if product_frame(name):
                     own.append(name)
         samples += 1
         main_ms += weight
@@ -512,18 +558,30 @@ def attribute(xml_path, window):
                 label = bucket
                 break
         buckets[label] = buckets.get(label, 0) + weight
+        table = bucket_frames.setdefault(label, {})
+        for name in set(names):
+            frame_weight[name] = frame_weight.get(name, 0) + weight
+            table[name] = table.get(name, 0) + weight
 
     def top(table, count):
         return [[name, round(ms, 2)] for name, ms in sorted(table.items(), key=lambda kv: -kv[1])[:count]]
+
+    # Inside each bucket, the frames that tell its samples apart: drop the run-loop
+    # and dispatch frames that sit under half or more of all main-thread samples.
+    common = {name for name, ms in frame_weight.items() if main_ms and ms >= 0.5 * main_ms}
+    distinguishing = {label: top({n: ms for n, ms in table.items() if n not in common}, 10)
+                      for label, table in bucket_frames.items() if buckets.get(label, 0) >= 0.02 * main_ms}
 
     return {"window_s": window, "main_samples": samples, "main_cpu_ms": round(main_ms, 2),
             "buckets_ms": {k: round(v, 2) for k, v in sorted(buckets.items(), key=lambda kv: -kv[1])},
             "unattributed_ms": round(unattributed, 2),
             "unattributed_share": round(unattributed / main_ms, 4) if main_ms else None,
             "app_inclusive_top": top(app_inclusive, 30), "leaf_top": top(leaves, 25),
+            "bucket_frames_top": distinguishing,
             "note": "Sampled on-CPU time of the main thread inside the scenario window. Buckets: first matching pattern "
-                    "in the stack, so they sum to main_cpu_ms. app_inclusive_top overlaps (inclusive). unattributed_ms: "
-                    "samples with no product frame in the stack (pure framework or run-loop work)."}
+                    "in the stack, so they sum to main_cpu_ms. app_inclusive_top: product functions (fixture code and "
+                    "compiler thunks excluded) by inclusive time; entries overlap. unattributed_ms: samples with no "
+                    "product frame in the stack (framework, run-loop or fixture work)."}
 
 
 def signpost_window(xml_path):
@@ -571,7 +629,7 @@ def attribution(args):
         for scenario in args.scenarios:
             job.status("profiling", scenario=scenario)
             directory = job.out / ("profile-%s" % scenario)
-            result = run_app(job, build["app"], scenario, directory, wrapper=xctrace_wrapper, timeout=600)
+            result = run_app(job, build["app"], scenario, directory, profile=True, timeout=300)
             entry = {"status": result.get("status"), "error": result.get("error"), "metrics_under_profiler": result.get("metrics"),
                      "blame_probes": (result.get("detail") or {}).get("blame")}
             trace = directory / "run.trace"

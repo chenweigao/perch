@@ -51,13 +51,20 @@ class FeelVerdictTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def test_identical_arms_are_never_adopted(self):
-        for seed in range(20):
+    def test_identical_arms_are_rarely_adopted(self):
+        # A/A with independent run noise: the adopt rate is the false-positive rate.
+        adopted = 0
+        for seed in range(300):
             directory = self.root / f"aa-{seed}"
             directory.mkdir()
             centres = {"hitch_ms_per_s": 12.0}
-            verdict = decide(job_dir(directory, centres, centres, seed=seed))
-            self.assertNotEqual(verdict["decision"], "adopt", verdict["reason"])
+            adopted += decide(job_dir(directory, centres, centres, seed=seed))["decision"] == "adopt"
+        self.assertLessEqual(adopted, 6, f"{adopted} of 300 A/A jobs adopted")
+
+    def test_band_does_not_widen_with_more_pairs(self):
+        eight = VERDICT.compare([10, 11, 12, 13, 14, 15, 16, 17], [10] * 8)["band"]
+        sixteen = VERDICT.compare([10, 11, 12, 13, 14, 15, 16, 17] * 2, [10] * 16)["band"]
+        self.assertEqual(eight, sixteen)
 
     def test_clear_improvement_is_adopted(self):
         verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 14.0}))
@@ -65,6 +72,21 @@ class FeelVerdictTests(unittest.TestCase):
         self.assertEqual(verdict["primary"]["improved_pairs"], 8)
         self.assertLess(verdict["primary"]["relative_change"], -0.25)
         self.assertGreater(verdict["primary"]["band_multiple"], 1)
+
+    def test_less_main_thread_work_adopts_when_hitches_are_not_worse(self):
+        def flat_hitches(runs):
+            for run in runs:
+                run["metrics"]["hitch_ms_per_s"] = 20.0 + (run["pair"] % 4) * 0.5
+        verdict = decide(job_dir(self.root, {"main_ms_per_frame": 4.2}, {"main_ms_per_frame": 3.9}, edit=flat_hitches))
+        self.assertEqual(verdict["decision"], "adopt", verdict["reason"])
+        self.assertEqual(verdict["adopted_by"], "work")
+
+    def test_less_work_with_more_hitches_is_not_adopted(self):
+        def worse_hitches(runs):
+            for run in runs:
+                run["metrics"]["hitch_ms_per_s"] = (21.0 if run["arm"] == "cand" else 20.0) + (run["pair"] % 4) * 0.5
+        verdict = decide(job_dir(self.root, {"main_ms_per_frame": 4.2}, {"main_ms_per_frame": 3.9}, edit=worse_hitches))
+        self.assertNotEqual(verdict["decision"], "adopt", verdict["reason"])
 
     def test_tail_regression_vetoes_a_better_median(self):
         verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0, "p99_gap_ms": 17.0},
@@ -84,12 +106,25 @@ class FeelVerdictTests(unittest.TestCase):
         self.assertIn("S1.hitch_ms_per_s", verdict["reason"])
 
     def test_small_or_noisy_improvement_is_inconclusive(self):
-        def widen(runs):
+        def two_worse(runs):
+            # Six of eight pairs improve: the direction is right, the share is not enough.
             for run in runs:
-                if run["arm"] == "base" and run["pair"] == 0:
-                    run["metrics"]["hitch_ms_per_s"] *= 1.6
-        verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 18.8}, edit=widen))
+                if run["arm"] == "cand" and run["pair"] in (2, 5):
+                    run["metrics"]["hitch_ms_per_s"] = 21.0
+        verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 17.0}, edit=two_worse))
         self.assertEqual(verdict["decision"], "inconclusive", verdict["reason"])
+        self.assertEqual(verdict["primary"]["improved_pairs"], 6)
+
+    def test_improvement_inside_the_noise_band_is_inconclusive(self):
+        def spread(runs):
+            for run in runs:
+                if run["arm"] == "base":
+                    run["metrics"]["hitch_ms_per_s"] = 20.0 + (run["pair"] % 4 - 1.5) * 2
+                else:
+                    run["metrics"]["hitch_ms_per_s"] = 20.0 + (run["pair"] % 4 - 1.5) * 2 - 1.0
+        verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 19.0}, edit=spread))
+        self.assertEqual(verdict["decision"], "inconclusive", verdict["reason"])
+        self.assertLess(verdict["primary"]["band_multiple"], 1)
 
     def test_visual_difference_fails_the_gate(self):
         gates = {"build": {"passed": True}, "checks": {"passed": True}, "layout": {"identical": True},
@@ -159,7 +194,7 @@ class FeelVerdictTests(unittest.TestCase):
         verdict = json.loads(out.read_text())
         self.assertEqual(verdict["decision"], "adopt")
         table = VERDICT.markdown(verdict)
-        self.assertIn("**Verdict: adopt**", table)
+        self.assertIn("**Verdict: adopt, adopted by hitch**", table)
         self.assertIn("hitch_ms_per_s (primary)", table)
         self.assertIn("Gates: build pass, checks pass, layout pass, visual pass, input pass", table)
 
