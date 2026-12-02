@@ -146,8 +146,10 @@ def kill_strays():
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def run_app(job, app, scenario, directory, extra=None, timeout=RUN_TIMEOUT, wrapper=None):
-    """One fresh fixture process; returns feel.json (or a failure record)."""
+def run_app(job, app, scenario, directory, extra=None, timeout=RUN_TIMEOUT, profile=False):
+    """One fresh fixture process; returns feel.json (or a failure record). With
+    profile=True, Time Profiler attaches to the running process (a process that
+    xctrace launches itself is SIGKILLed after about 11 s on this Mac)."""
     kill_strays()
     time.sleep(1.0)
     directory = Path(directory)
@@ -159,16 +161,31 @@ def run_app(job, app, scenario, directory, extra=None, timeout=RUN_TIMEOUT, wrap
                 "NAVIGATION_VIRTUAL_DISPLAY": "1", "NAVIGATION_AUTOQUIT": "1", "NAVIGATION_RESULTS": str(directory)})
     env.update(extra or {})
     command = [str(Path(app) / BINARY)]
-    if wrapper:
-        command = wrapper(command, env, directory)
     started = time.time()
+    recorder = None
     with open(directory / "process.log", "w") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        if profile:
+            time.sleep(0.3)
+            recorder = subprocess.Popen(["xcrun", "xctrace", "record", "--template", "Time Profiler", "--attach",
+                                         str(process.pid), "--time-limit", "%ds" % timeout,
+                                         "--output", str(directory / "run.trace")],
+                                        stdout=open(directory / "xctrace.log", "w"), stderr=subprocess.STDOUT,
+                                        env=ENV_BASE, start_new_session=True)
         try:
             rc = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             rc = "timeout"
+        if recorder is not None:
+            try:
+                recorder.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                recorder.send_signal(signal.SIGINT)
+                try:
+                    recorder.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    recorder.kill()
     seconds = round(time.time() - started, 1)
     try:
         result = json.loads((directory / "feel.json").read_text())
@@ -428,15 +445,6 @@ def baseline(args):
 
 # ---------------------------------------------------------------- attribution
 
-def xctrace_wrapper(command, env, directory):
-    record = ["xcrun", "xctrace", "record", "--template", "Time Profiler", "--time-limit", "240s",
-              "--output", str(directory / "run.trace")]
-    for key in sorted(env):
-        if key.startswith(("NAVIGATION_", "FEEL_")):
-            record += ["--env", "%s=%s" % (key, env[key])]
-    return record + ["--launch", "--"] + command
-
-
 def export_table(job, trace, schema, output):
     rc = job.sh(["xcrun", "xctrace", "export", "--input", str(trace), "--xpath",
                  '/trace-toc/run[@number="1"]/data/table[@schema="%s"]' % schema, "--output", str(output)],
@@ -571,7 +579,7 @@ def attribution(args):
         for scenario in args.scenarios:
             job.status("profiling", scenario=scenario)
             directory = job.out / ("profile-%s" % scenario)
-            result = run_app(job, build["app"], scenario, directory, wrapper=xctrace_wrapper, timeout=600)
+            result = run_app(job, build["app"], scenario, directory, profile=True, timeout=300)
             entry = {"status": result.get("status"), "error": result.get("error"), "metrics_under_profiler": result.get("metrics"),
                      "blame_probes": (result.get("detail") or {}).get("blame")}
             trace = directory / "run.trace"
