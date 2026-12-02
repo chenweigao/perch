@@ -46,7 +46,8 @@ if [ "$kind" = ab ]; then
     [ -n "$(git branch -r --contains "$cand" 2>/dev/null)" ] || die "candidate $cand is not pushed to origin"
     case "$target" in S1|S2|S3|S4|S5) ;; *) die "scenario must be S1..S5, got $target" ;; esac
     [[ "$pairs" =~ ^[0-9]+$ ]] && [ "$pairs" -ge 2 ] && [ "$pairs" -le 24 ] || die "pairs must be 2..24"
-    guards="$(for g in $guards; do [ "$g" != "$target" ] && echo "$g"; done | tr '\n' ' ')"
+    guards="$(for g in $guards; do if [ "$g" != "$target" ]; then echo "$g"; fi; done | tr '\n' ' ')"
+    guards="${guards% }"
 fi
 for s in $scenarios; do case "$s" in S1|S2|S3|S4|S5) ;; *) die "bad scenario $s" ;; esac; done
 
@@ -63,13 +64,18 @@ remote_dir="feel-loop/jobs/$job"
 # Pre-check on the Mac before queueing: a unique job name, and every commit fetchable
 # into the loop's own clone, so the job cannot race a missing ref.
 shas="$base ${cand:-}"
-"${SSH[@]}" "set -e
-    test ! -e ~/Library/PerfRunner/results/$job.log && test ! -e ~/$remote_dir
-    test -d ~/feel-loop/repo/.git || git clone -q $REMOTE_URL ~/feel-loop/repo
-    cd ~/feel-loop/repo
-    git fetch -q $REMOTE_URL '+refs/heads/*:refs/remotes/origin/*'
-    for sha in $shas; do git cat-file -e \"\$sha^{commit}\" || git fetch -q $REMOTE_URL \"\$sha\"; git cat-file -e \"\$sha^{commit}\"; done
-    mkdir -p ~/$remote_dir" || die "pre-check on $MAC failed (ssh, unique job name or fetch)"
+"${SSH[@]}" bash -s <<EOF || die "pre-check on $MAC failed (ssh, unique job name or fetch)"
+set -e
+test ! -e ~/Library/PerfRunner/results/$job.log && test ! -e ~/$remote_dir
+test -d ~/feel-loop/repo/.git || git clone -q $REMOTE_URL ~/feel-loop/repo
+cd ~/feel-loop/repo
+git fetch -q $REMOTE_URL '+refs/heads/*:refs/remotes/origin/*'
+for sha in $shas; do
+    git cat-file -e "\$sha^{commit}" 2>/dev/null || git fetch -q $REMOTE_URL "\$sha"
+    git cat-file -e "\$sha^{commit}"
+done
+mkdir -p ~/$remote_dir
+EOF
 "${SCP[@]}" "$here/feel-job.py" "$MAC:$remote_dir/feel-job.py" || die "copy feel-job.py failed"
 
 case "$kind" in
@@ -84,7 +90,7 @@ cat > "$jobfile" <<EOF
 exec /usr/bin/python3 "\$HOME/$remote_dir/feel-job.py" $args --job $job --out "\$HOME/$remote_dir" --dispatched $dispatched
 EOF
 "${SCP[@]}" "$jobfile" "$MAC:Library/PerfRunner/jobs/.$job.tmp" || die "copy job file failed"
-"${SSH[@]}" "cd ~/Library/PerfRunner/jobs && mv .$job.tmp $job.job" || die "enqueue failed"
+echo "cd ~/Library/PerfRunner/jobs && mv .$job.tmp $job.job" | "${SSH[@]}" bash -s || die "enqueue failed"
 
 mkdir -p "$LOOP/evidence/jobs/$job"
 python3 - "$LOOP/evidence/jobs/$job/dispatch.json" <<EOF
