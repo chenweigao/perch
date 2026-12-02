@@ -492,9 +492,21 @@ BUCKETS = [
 ]
 
 
+GENERIC_FRAMES = ("main", "<deduplicated_symbol>", "thunk for", "reabstraction thunk", "partial apply for thunk",
+                  "specialized static MainActor.assumeIsolated", "static MainActor.assumeIsolated", "merged ")
+FIXTURE_MARKERS = ("Feel", "Navigation", "VirtualDisplayProbe", "FrameSampler")
+
+
+def product_frame(name):
+    """A frame from product code: not the fixture, not a compiler thunk or the entry point."""
+    if name.startswith(GENERIC_FRAMES) or name in ("main", "start"):
+        return False
+    return not any(marker in name for marker in FIXTURE_MARKERS)
+
+
 def attribute(xml_path, window):
     """Main-thread Time Profiler samples inside the FeelWindow signpost, by first-match
-    bucket; `unattributed_ms` counts samples whose stack has no app frame at all."""
+    bucket; `unattributed_ms` counts samples whose stack has no product frame."""
     import xml.etree.ElementTree as ET
     root = ET.parse(str(xml_path)).getroot()
     refs = {node.attrib["id"]: node for node in root.iter() if "id" in node.attrib}
@@ -523,7 +535,7 @@ def attribute(xml_path, window):
             binary = frame.find("binary")
             if binary is not None and resolve(binary).attrib.get("name") == "NavigationPreview":
                 name = frame.attrib.get("name", "?")
-                if not name.startswith(("FeelRunner", "FeelBench", "FeelFrameClock", "FeelInput", "FeelBusyMeter", "closure")):
+                if product_frame(name):
                     own.append(name)
         samples += 1
         main_ms += weight
@@ -549,8 +561,9 @@ def attribute(xml_path, window):
             "unattributed_share": round(unattributed / main_ms, 4) if main_ms else None,
             "app_inclusive_top": top(app_inclusive, 30), "leaf_top": top(leaves, 25),
             "note": "Sampled on-CPU time of the main thread inside the scenario window. Buckets: first matching pattern "
-                    "in the stack, so they sum to main_cpu_ms. app_inclusive_top overlaps (inclusive). unattributed_ms: "
-                    "samples with no product frame in the stack (pure framework or run-loop work)."}
+                    "in the stack, so they sum to main_cpu_ms. app_inclusive_top: product functions (fixture code and "
+                    "compiler thunks excluded) by inclusive time; entries overlap. unattributed_ms: samples with no "
+                    "product frame in the stack (framework, run-loop or fixture work)."}
 
 
 def signpost_window(xml_path):
