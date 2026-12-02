@@ -302,6 +302,7 @@ final class NavigationRunner {
         guard document > visible + 10 else { throw NavigationError("content shorter than viewport") }
         var frames: [Double] = []
         NavigationRenderMetrics.stages = [:]
+        let startUptime = CACurrentMediaTime()
         let reversal = ProcessInfo.processInfo.environment["NAVIGATION_SCROLL_REVERSAL"] == "1"
         let stepPoints = ProcessInfo.processInfo.environment["NAVIGATION_SCROLL_STEP_POINTS"].flatMap(Double.init)
         let steps = stepPoints == nil ? 240 : 1200
@@ -336,6 +337,7 @@ final class NavigationRunner {
         result["final_document_height"] = scroll.documentView?.bounds.height ?? 0
         if let stepPoints { result["step_points"] = stepPoints }
         return ["scroll_step_ms": result, "samples_ms": frames, "steps": steps, "reversal": reversal, "render_stages": NavigationRenderMetrics.report,
+                "start_uptime_s": startUptime, "end_uptime_s": CACurrentMediaTime(),
                 "note": "programmatic scroll steps, each including layout, display and transaction flush; not a display-link frame rate"]
     }
 
@@ -1510,6 +1512,11 @@ struct NavigationPreviewApp: App {
 
 final class NavigationDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if VirtualDisplayProbe.requested {
+            if ProcessInfo.processInfo.environment["NAVIGATION_AUTORUN"] == nil { VirtualDisplayProbe.shared.start(); return }
+            VirtualDisplayProbe.shared.host()
+        }
+        if FrameSampler.requested { FrameSampler.shared.start() }
         let memory = ConversationReadingMemory()
         for index in 0..<300 {
             let session = "fixture:\(index)"
