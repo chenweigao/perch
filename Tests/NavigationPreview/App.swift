@@ -1419,7 +1419,9 @@ struct NavigationPreviewApp: App {
     @State private var status = "点击响应与滚动长帧验收 fixture"
     var body: some Scene {
         WindowGroup(Bundle.main.object(forInfoDictionaryKey: "PerchLongOutputDemo") as? Bool == true ? "Perch · 长输出试用" : "导航与滚动验收") {
-            if ProcessInfo.processInfo.environment["NAVIGATION_JOINT"] == "1" {
+            if FeelBench.requested {
+                FeelBenchView()
+            } else if ProcessInfo.processInfo.environment["NAVIGATION_JOINT"] == "1" {
                 JointInteractionPreview()
             } else {
             VStack(alignment: .leading, spacing: 8) {
