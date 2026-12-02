@@ -40,7 +40,7 @@ for target in WorkbenchCore Markdown CAtomic cmark_gfm cmark_gfm_extensions Swif
 done
 time swiftc -j "$(sysctl -n hw.ncpu 2>/dev/null || echo 4)" -target "$(uname -m)-apple-macosx26.0" -O -swift-version 5 -D TRANSCRIPT_CHECKS -parse-as-library "${includes[@]}" \
     "${app_files[@]}" Tests/PerformancePreview/Workload.swift \
-    Tests/NavigationPreview/ToolCardExperiment.swift Tests/NavigationPreview/History.swift Tests/NavigationPreview/ParagraphExperiment.swift Tests/NavigationPreview/JointInteraction.swift Tests/NavigationPreview/DisclosureAnimationProbe.swift Tests/NavigationPreview/App.swift \
+    Tests/NavigationPreview/ToolCardExperiment.swift Tests/NavigationPreview/History.swift Tests/NavigationPreview/ParagraphExperiment.swift Tests/NavigationPreview/JointInteraction.swift Tests/NavigationPreview/DisclosureAnimationProbe.swift Tests/NavigationPreview/VirtualDisplayProbe.swift Tests/NavigationPreview/FeelHistory.swift Tests/NavigationPreview/FeelBench.swift Tests/NavigationPreview/App.swift \
     "${objects[@]}" -o "$app_dir/Contents/MacOS/NavigationPreview"
 cp -R "$bin_dir/SwiftMath_SwiftMath.bundle" "$app_dir/Contents/Resources/"
 commit="$(git rev-parse HEAD)"
