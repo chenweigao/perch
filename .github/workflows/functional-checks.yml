@@ -36,7 +36,35 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  native-pr:
+    name: Native PR build and bundle checks
+    if: github.event_name == 'pull_request'
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Restore Swift package dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/checkouts
+            .build/artifacts
+            Resources/Mermaid/mermaid.min.js
+          key: ${{ runner.os }}-${{ runner.arch }}-xcode-27-deps-v2-${{ hashFiles('Package.resolved', 'patches/**') }}
+      - name: Build the debug app
+        env:
+          WORKBENCH_BUILD_CONFIGURATION: debug
+        run: scripts/build.sh --product AgentWorkbench
+      - name: Verify bundle signature and version
+        run: |
+          codesign --verify --deep --strict build/Perch.app
+          python3 scripts/check-version.py --app build/Perch.app
+
   native-build:
+    if: github.event_name != 'pull_request'
     name: Native build and package
     runs-on: xcode-27
     timeout-minutes: 25
@@ -188,12 +216,20 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Restore the exact host fixture
+        id: host-fixture-cache
+        uses: actions/cache@v4
+        with:
+          path: .local/host-fixture/HostLifecycleChecks.app
+          key: ${{ runner.os }}-${{ runner.arch }}-xcode-27-host-fixture-v1-${{ hashFiles('Sources/**', 'Tests/HostLifecycleChecks/**', 'Package.swift', 'Package.resolved', 'patches/**', 'Resources/Highlight/**', 'Resources/Localization/**', 'scripts/build.sh', 'scripts/check-host-lifecycle.py', 'scripts/prepare-highlight.sh') }}
       - name: Download the shared native build
+        if: steps.host-fixture-cache.outputs.cache-hit != 'true'
         uses: actions/download-artifact@v4
         with:
           name: native-build-${{ github.sha }}
           path: .local/native-build
       - name: Restore the shared native build
+        if: steps.host-fixture-cache.outputs.cache-hit != 'true'
         run: |
           set -o pipefail
           if [ -f .local/native-build/build.tar.zst ]; then
@@ -201,12 +237,6 @@ jobs:
           else
             tar -xzf .local/native-build/build.tar.gz
           fi
-      - name: Restore the exact host fixture
-        id: host-fixture-cache
-        uses: actions/cache@v4
-        with:
-          path: .local/host-fixture/HostLifecycleChecks.app
-          key: ${{ runner.os }}-${{ runner.arch }}-xcode-27-host-fixture-v1-${{ hashFiles('Sources/**', 'Tests/HostLifecycleChecks/**', 'Package.swift', 'Package.resolved', 'patches/**', 'Resources/Highlight/**', 'Resources/Localization/**', 'scripts/build.sh', 'scripts/check-host-lifecycle.py', 'scripts/prepare-highlight.sh') }}
       - if: steps.host-fixture-cache.outputs.cache-hit != 'true'
         run: python3 scripts/check-functional.py macos --group host-build --output .local/functional-host-build
       - name: Package the host lifecycle fixture
@@ -269,6 +299,7 @@ jobs:
           if-no-files-found: error
 
   native-acceptance-build:
+    if: github.event_name != 'pull_request'
     name: Native acceptance fixture build
     runs-on: xcode-27
     timeout-minutes: 20
@@ -376,12 +407,20 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Restore the exact navigation fixture
+        id: navigation-fixture-cache
+        uses: actions/cache@v4
+        with:
+          path: build/Navigation Preview.app
+          key: ${{ runner.os }}-${{ runner.arch }}-xcode-27-navigation-fixture-v1-${{ hashFiles('Sources/**', 'Tests/NavigationPreview/**', 'Tests/PerformancePreview/Workload.swift', 'Package.swift', 'Package.resolved', 'patches/**', 'Resources/Highlight/**', 'scripts/build.sh', 'scripts/build-navigation-preview.sh', 'scripts/prepare-highlight.sh') }}
       - name: Download the shared native build
+        if: steps.navigation-fixture-cache.outputs.cache-hit != 'true'
         uses: actions/download-artifact@v4
         with:
           name: native-build-${{ github.sha }}
           path: .local/native-build
       - name: Restore the shared native build
+        if: steps.navigation-fixture-cache.outputs.cache-hit != 'true'
         run: |
           set -o pipefail
           if [ -f .local/native-build/build.tar.zst ]; then
@@ -389,12 +428,6 @@ jobs:
           else
             tar -xzf .local/native-build/build.tar.gz
           fi
-      - name: Restore the exact navigation fixture
-        id: navigation-fixture-cache
-        uses: actions/cache@v4
-        with:
-          path: build/Navigation Preview.app
-          key: ${{ runner.os }}-${{ runner.arch }}-xcode-27-navigation-fixture-v1-${{ hashFiles('Sources/**', 'Tests/NavigationPreview/**', 'Tests/PerformancePreview/Workload.swift', 'Package.swift', 'Package.resolved', 'patches/**', 'Resources/Highlight/**', 'scripts/build.sh', 'scripts/build-navigation-preview.sh', 'scripts/prepare-highlight.sh') }}
       - if: steps.navigation-fixture-cache.outputs.cache-hit != 'true'
         env:
           PERCH_REUSE_PREBUILT: '1'
@@ -460,7 +493,7 @@ jobs:
 
   native-summary:
     name: Native build and interaction regression
-    if: always()
+    if: always() && github.event_name != 'pull_request'
     needs:
       - native-build
       - native-core
