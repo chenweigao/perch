@@ -515,6 +515,7 @@ def attribute(xml_path, window):
         return refs[node.attrib["ref"]] if "ref" in node.attrib else node
 
     buckets, app_inclusive, leaves = {}, {}, {}
+    frame_weight, bucket_frames = {}, {}
     main_ms = unattributed = 0.0
     samples = 0
     for row in root.iter("row"):
@@ -551,15 +552,26 @@ def attribute(xml_path, window):
                 label = bucket
                 break
         buckets[label] = buckets.get(label, 0) + weight
+        table = bucket_frames.setdefault(label, {})
+        for name in set(names):
+            frame_weight[name] = frame_weight.get(name, 0) + weight
+            table[name] = table.get(name, 0) + weight
 
     def top(table, count):
         return [[name, round(ms, 2)] for name, ms in sorted(table.items(), key=lambda kv: -kv[1])[:count]]
+
+    # Inside each bucket, the frames that tell its samples apart: drop the run-loop
+    # and dispatch frames that sit under half or more of all main-thread samples.
+    common = {name for name, ms in frame_weight.items() if main_ms and ms >= 0.5 * main_ms}
+    distinguishing = {label: top({n: ms for n, ms in table.items() if n not in common}, 10)
+                      for label, table in bucket_frames.items() if buckets.get(label, 0) >= 0.02 * main_ms}
 
     return {"window_s": window, "main_samples": samples, "main_cpu_ms": round(main_ms, 2),
             "buckets_ms": {k: round(v, 2) for k, v in sorted(buckets.items(), key=lambda kv: -kv[1])},
             "unattributed_ms": round(unattributed, 2),
             "unattributed_share": round(unattributed / main_ms, 4) if main_ms else None,
             "app_inclusive_top": top(app_inclusive, 30), "leaf_top": top(leaves, 25),
+            "bucket_frames_top": distinguishing,
             "note": "Sampled on-CPU time of the main thread inside the scenario window. Buckets: first matching pattern "
                     "in the stack, so they sum to main_cpu_ms. app_inclusive_top: product functions (fixture code and "
                     "compiler thunks excluded) by inclusive time; entries overlap. unattributed_ms: samples with no "
