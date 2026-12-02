@@ -43,7 +43,7 @@ mkdir -p "$out"
 "${SSH[@]}" <<EOF | tar xzf - -C "$out" 2>/dev/null
 cd ~/feel-loop/jobs/$job 2>/dev/null || exit 0
 shopt -s nullglob
-for f in build-*.log workbench-checks.log; do tail -n 120 "\$f" > "\$f.tail"; done
+for f in build-*.log workbench-checks.log; do [ -e "\$f" ] && tail -n 120 "\$f" > "\$f.tail"; done
 tail -n 3 ~/Library/PerfRunner/results/$job.log > runner.tail 2>/dev/null
 files=()
 for f in job.json runs.jsonl gates.json status.json job.log attribution.json build.json layout.json runner.tail *.log.tail; do
