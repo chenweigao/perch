@@ -73,6 +73,21 @@ class FeelVerdictTests(unittest.TestCase):
         self.assertLess(verdict["primary"]["relative_change"], -0.25)
         self.assertGreater(verdict["primary"]["band_multiple"], 1)
 
+    def test_less_main_thread_work_adopts_when_hitches_are_not_worse(self):
+        def flat_hitches(runs):
+            for run in runs:
+                run["metrics"]["hitch_ms_per_s"] = 20.0 + (run["pair"] % 4) * 0.5
+        verdict = decide(job_dir(self.root, {"main_ms_per_frame": 4.2}, {"main_ms_per_frame": 3.9}, edit=flat_hitches))
+        self.assertEqual(verdict["decision"], "adopt", verdict["reason"])
+        self.assertEqual(verdict["adopted_by"], "work")
+
+    def test_less_work_with_more_hitches_is_not_adopted(self):
+        def worse_hitches(runs):
+            for run in runs:
+                run["metrics"]["hitch_ms_per_s"] = (21.0 if run["arm"] == "cand" else 20.0) + (run["pair"] % 4) * 0.5
+        verdict = decide(job_dir(self.root, {"main_ms_per_frame": 4.2}, {"main_ms_per_frame": 3.9}, edit=worse_hitches))
+        self.assertNotEqual(verdict["decision"], "adopt", verdict["reason"])
+
     def test_tail_regression_vetoes_a_better_median(self):
         verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0, "p99_gap_ms": 17.0},
                                  {"hitch_ms_per_s": 14.0, "p99_gap_ms": 25.0}))
@@ -179,7 +194,7 @@ class FeelVerdictTests(unittest.TestCase):
         verdict = json.loads(out.read_text())
         self.assertEqual(verdict["decision"], "adopt")
         table = VERDICT.markdown(verdict)
-        self.assertIn("**Verdict: adopt**", table)
+        self.assertIn("**Verdict: adopt, adopted by hitch**", table)
         self.assertIn("hitch_ms_per_s (primary)", table)
         self.assertIn("Gates: build pass, checks pass, layout pass, visual pass, input pass", table)
 
