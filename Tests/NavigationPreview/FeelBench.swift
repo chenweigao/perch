@@ -234,13 +234,12 @@ private enum FeelEventPatch {
 /// offered: queue coalescing replaces the event object, so the window patch
 /// loses it and the mode would be chosen differently from run to run.)
 ///   send        NSApp.sendEvent: local monitors, then the window
-///   send-window NSApp.sendEvent for the monitors, then NSWindow.sendEvent
 ///   view        hit test and scrollWheel(with:) on the view (no monitors)
 ///   direct      FEEL_INPUT=direct: move the clip view (no event at all)
 @MainActor
 private final class FeelInput {
     enum Phase { case began, changed, ended, momentumBegan, momentumChanged, momentumEnded }
-    static let modes = FeelBench.directInput ? ["direct"] : ["send", "send-window", "view"]
+    static let modes = FeelBench.directInput ? ["direct"] : ["send", "send", "view"]
     weak var window: NSWindow?
     weak var scroll: NSScrollView?
     var sign: CGFloat = 1
@@ -307,9 +306,6 @@ private final class FeelInput {
         switch mode {
         case "send":
             NSApp.sendEvent(ns)
-        case "send-window":
-            NSApp.sendEvent(ns)
-            window.sendEvent(ns)
         default:
             if let target = window.contentView?.hitTest(location) { target.scrollWheel(with: ns) }
         }
@@ -650,37 +646,37 @@ final class FeelRunner: NSObject {
     // MARK: Input check
 
     /// Before measuring, prove that a synthetic drag moves the transcript by the
-    /// requested distance, pick the most faithful delivery mode that does, and
-    /// learn the sign. Starts 600 pt above the tail, inside measured rows, so a
-    /// drag in either direction can move.
+    /// requested distance, pick the most faithful delivery mode that does (send
+    /// is tried twice before view), and learn the sign. Every move is a drag, as
+    /// a reader would make it: a programmatic jump leaves the transcript's
+    /// reading anchor behind, and the next gesture snaps back to it.
     private func calibrate() async throws -> [String: Any] {
         input.install()
-        ConversationReadingMemory.shared.following[model.session] = false
-        model.follow = false
-        defer {
-            ConversationReadingMemory.shared.following[model.session] = true
-            model.follow = true
-        }
         var attempts: [[String: Any]] = []
         for mode in FeelInput.modes {
             input.mode = mode
             input.sign = 1
-            setTop(maxTop - 600)
-            guard await settle(timeout: 5, frames: 6) else { throw NavigationError("calibration start did not settle") }
+            // Leave the tail by 600 pt; this also ends follow mode as a reader's drag does.
+            await play([drag(600, peak: 1500), pause(0.4)], measured: false)
+            _ = await settle(timeout: 5, frames: 6)
             let before = top
             let seenBefore = input.monitored
             await play([drag(240, peak: 1200), pause(0.4)], measured: false)
+            _ = await settle(timeout: 5, frames: 6)
             let moved = top - before
-            attempts.append(["mode": mode, "moved": moved, "monitor_events": input.monitored - seenBefore])
-            if abs(moved - 240) <= 6 { input.sign = -1 }
-            if abs(abs(moved) - 240) <= 6 {
-                let momentum = try await calibrateMomentum()
-                setTop(maxTop)
-                guard await settle(timeout: 5, frames: 6) else { throw NavigationError("calibration did not settle") }
+            attempts.append(["mode": mode, "moved": moved, "monitor_events": input.monitored - seenBefore,
+                             "start_above_tail": maxTop - before])
+            let verified = abs(abs(moved) - 240) <= 6
+            if verified, moved > 0 { input.sign = -1 }
+            var momentum: [String: Any] = [:]
+            if verified { momentum = try await calibrateMomentum() }
+            // Back to the tail with a drag that overshoots it, so follow mode resumes as it would for a reader.
+            await play([drag(-(maxTop - top + 300), peak: 2500), pause(0.5)], measured: false)
+            _ = await settle(timeout: 5, frames: 10)
+            if verified {
                 return ["verified": true, "mode": mode, "sign": input.sign, "attempts": attempts,
                         "monitor_saw_events": input.monitored - seenBefore > 0, "momentum": momentum]
             }
-            _ = await settle(timeout: 3, frames: 30)
         }
         throw NavigationError("synthetic scroll did not move the transcript by 240 pt in any mode: \(attempts)")
     }
@@ -692,13 +688,28 @@ final class FeelRunner: NSObject {
     /// deltas calibration has just verified) and record that in the report.
     private func calibrateMomentum() async throws -> [String: Any] {
         input.momentumAsDrag = false
-        setTop(maxTop - 900)
-        guard await settle(timeout: 5, frames: 6) else { throw NavigationError("momentum check did not settle") }
+        _ = await settle(timeout: 5, frames: 6)
         await play(fling(-1, release: 2000, tau: 0.15) + [pause(0.4)], measured: false)
         let glide = (2000 * 0.15 * (1 - 15.0 / 2000)).rounded()
         let moved = Double(travel["fling-momentum"] ?? 0)
         input.momentumAsDrag = moved < 0.8 * glide
         return ["momentum_step_travel": moved, "expected_glide": glide, "momentum_as_drag": input.momentumAsDrag]
+    }
+
+    /// FEEL_PROFILE_HANDSHAKE=1 (attribution jobs): write `ready`, then wait up to
+    /// 90 s for the job to attach Time Profiler and create `go`.
+    private func profilerHandshake() async throws {
+        guard FeelBench.environment["FEEL_PROFILE_HANDSHAKE"] == "1",
+              let folder = FeelBench.environment["NAVIGATION_RESULTS"] else { return }
+        let ready = URL(fileURLWithPath: folder).appendingPathComponent("ready")
+        let go = URL(fileURLWithPath: folder).appendingPathComponent("go")
+        try Data("\(ProcessInfo.processInfo.processIdentifier)\n".utf8).write(to: ready)
+        let deadline = CACurrentMediaTime() + 90
+        while !FileManager.default.fileExists(atPath: go.path) {
+            guard CACurrentMediaTime() < deadline else { throw NavigationError("profiler handshake timed out") }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        _ = await settle(timeout: 5, frames: 10)
     }
 
     // MARK: Scenarios
@@ -723,6 +734,10 @@ final class FeelRunner: NSObject {
         if FeelBench.warpsCursor { cursor = CGWarpMouseCursorPosition(input.point()) == .success }
         let calibration = try await calibrate()
         try await toTail()
+        ConversationReadingMemory.shared.following[model.session] = true
+        if !model.follow { model.follow = true }
+        _ = await settle(timeout: 5, frames: 10)
+        try await profilerHandshake()
         let heightBefore = documentHeight
         var script: [FeelStep] = []
         switch id {

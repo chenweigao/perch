@@ -148,8 +148,9 @@ def kill_strays():
 
 def run_app(job, app, scenario, directory, extra=None, timeout=RUN_TIMEOUT, profile=False):
     """One fresh fixture process; returns feel.json (or a failure record). With
-    profile=True, Time Profiler attaches to the running process (a process that
-    xctrace launches itself is SIGKILLed after about 11 s on this Mac)."""
+    profile=True the fixture stops before its scenario (FEEL_PROFILE_HANDSHAKE),
+    Time Profiler attaches to it, and the scenario starts once recording runs.
+    (A process that xctrace launches itself is SIGKILLed after about 11 s here.)"""
     kill_strays()
     time.sleep(1.0)
     directory = Path(directory)
@@ -160,18 +161,30 @@ def run_app(job, app, scenario, directory, extra=None, timeout=RUN_TIMEOUT, prof
     env.update({"NAVIGATION_AUTORUN": "feel", "FEEL_SCENARIO": scenario, "FEEL_REQUIRE_RIG": "1",
                 "NAVIGATION_VIRTUAL_DISPLAY": "1", "NAVIGATION_AUTOQUIT": "1", "NAVIGATION_RESULTS": str(directory)})
     env.update(extra or {})
+    if profile:
+        env["FEEL_PROFILE_HANDSHAKE"] = "1"
     command = [str(Path(app) / BINARY)]
     started = time.time()
     recorder = None
     with open(directory / "process.log", "w") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
         if profile:
-            time.sleep(0.3)
-            recorder = subprocess.Popen(["xcrun", "xctrace", "record", "--template", "Time Profiler", "--attach",
-                                         str(process.pid), "--time-limit", "%ds" % timeout,
-                                         "--output", str(directory / "run.trace")],
-                                        stdout=open(directory / "xctrace.log", "w"), stderr=subprocess.STDOUT,
-                                        env=ENV_BASE, start_new_session=True)
+            deadline = time.time() + 150
+            while not (directory / "ready").exists() and process.poll() is None and time.time() < deadline:
+                time.sleep(0.2)
+            if process.poll() is None and (directory / "ready").exists():
+                recorder = subprocess.Popen(["xcrun", "xctrace", "record", "--template", "Time Profiler", "--attach",
+                                             str(process.pid), "--time-limit", "%ds" % timeout,
+                                             "--output", str(directory / "run.trace")],
+                                            stdout=open(directory / "xctrace.log", "w"), stderr=subprocess.STDOUT,
+                                            env=ENV_BASE, start_new_session=True)
+                deadline = time.time() + 45
+                while time.time() < deadline and recorder.poll() is None:
+                    if "Ctrl-C to stop" in (directory / "xctrace.log").read_text(errors="replace"):
+                        break
+                    time.sleep(0.2)
+                time.sleep(1.0)
+                (directory / "go").write_text("go\n")
         try:
             rc = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -187,6 +200,12 @@ def run_app(job, app, scenario, directory, extra=None, timeout=RUN_TIMEOUT, prof
                 except subprocess.TimeoutExpired:
                     recorder.kill()
     seconds = round(time.time() - started, 1)
+    if rc == -9:
+        # Record who killed it: the unified log is only readable from this GUI session.
+        logs = subprocess.run(["log", "show", "--last", "3m", "--style", "compact", "--predicate",
+                               'eventMessage CONTAINS "%d" OR eventMessage CONTAINS[c] "NavigationPreview"' % process.pid],
+                              capture_output=True, text=True, env=ENV_BASE)
+        (directory / "kill-log.txt").write_text((logs.stdout + logs.stderr)[-300000:])
     try:
         result = json.loads((directory / "feel.json").read_text())
     except (OSError, ValueError):
