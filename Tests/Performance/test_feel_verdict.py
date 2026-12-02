@@ -51,13 +51,20 @@ class FeelVerdictTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def test_identical_arms_are_never_adopted(self):
-        for seed in range(20):
+    def test_identical_arms_are_rarely_adopted(self):
+        # A/A with independent run noise: the adopt rate is the false-positive rate.
+        adopted = 0
+        for seed in range(300):
             directory = self.root / f"aa-{seed}"
             directory.mkdir()
             centres = {"hitch_ms_per_s": 12.0}
-            verdict = decide(job_dir(directory, centres, centres, seed=seed))
-            self.assertNotEqual(verdict["decision"], "adopt", verdict["reason"])
+            adopted += decide(job_dir(directory, centres, centres, seed=seed))["decision"] == "adopt"
+        self.assertLessEqual(adopted, 6, f"{adopted} of 300 A/A jobs adopted")
+
+    def test_band_does_not_widen_with_more_pairs(self):
+        eight = VERDICT.compare([10, 11, 12, 13, 14, 15, 16, 17], [10] * 8)["band"]
+        sixteen = VERDICT.compare([10, 11, 12, 13, 14, 15, 16, 17] * 2, [10] * 16)["band"]
+        self.assertEqual(eight, sixteen)
 
     def test_clear_improvement_is_adopted(self):
         verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 14.0}))
@@ -84,12 +91,25 @@ class FeelVerdictTests(unittest.TestCase):
         self.assertIn("S1.hitch_ms_per_s", verdict["reason"])
 
     def test_small_or_noisy_improvement_is_inconclusive(self):
-        def widen(runs):
+        def two_worse(runs):
+            # Six of eight pairs improve: the direction is right, the share is not enough.
             for run in runs:
-                if run["arm"] == "base" and run["pair"] == 0:
-                    run["metrics"]["hitch_ms_per_s"] *= 1.6
-        verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 18.8}, edit=widen))
+                if run["arm"] == "cand" and run["pair"] in (2, 5):
+                    run["metrics"]["hitch_ms_per_s"] = 21.0
+        verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 17.0}, edit=two_worse))
         self.assertEqual(verdict["decision"], "inconclusive", verdict["reason"])
+        self.assertEqual(verdict["primary"]["improved_pairs"], 6)
+
+    def test_improvement_inside_the_noise_band_is_inconclusive(self):
+        def spread(runs):
+            for run in runs:
+                if run["arm"] == "base":
+                    run["metrics"]["hitch_ms_per_s"] = 20.0 + (run["pair"] % 4 - 1.5) * 2
+                else:
+                    run["metrics"]["hitch_ms_per_s"] = 20.0 + (run["pair"] % 4 - 1.5) * 2 - 1.0
+        verdict = decide(job_dir(self.root, {"hitch_ms_per_s": 20.0}, {"hitch_ms_per_s": 19.0}, edit=spread))
+        self.assertEqual(verdict["decision"], "inconclusive", verdict["reason"])
+        self.assertLess(verdict["primary"]["band_multiple"], 1)
 
     def test_visual_difference_fails_the_gate(self):
         gates = {"build": {"passed": True}, "checks": {"passed": True}, "layout": {"identical": True},

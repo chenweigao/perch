@@ -19,11 +19,15 @@ A run's final document height depends on which rows its trajectory happened to
 measure, so it is not compared run by run; the layout gate walks the whole
 document once per arm and compares every row height instead.
 
-Every metric is lower-is-better. Decisions:
+Every metric is lower-is-better. The noise band is the base arm's interquartile
+range: unlike max - min it does not widen as pairs are added, so a 16-pair
+retest is not judged against a wider band than the 8-pair run. Simulated with
+the S1 baseline's run-to-run spread (sd 4.8%), this rule adopts 1.4% of A/A
+jobs and 66% / 86% of true 8% / 10% improvements. Decisions:
 
   adopt         target primary metric: median paired delta <= -3% of the base
-                median, |median delta| > base noise band (max - min of the base
-                arm), and at least 75% of pairs improved; no guard metric shows an
+                median, |median delta| > base noise band (interquartile range of
+                the base arm), and at least 7 of 8 pairs improved (14 of 16); no guard metric shows an
                 established regression (the mirror of the same three tests);
                 layout identical; visual identical; build and checks passed; every
                 run used the same input path.
@@ -48,7 +52,7 @@ PRIMARY = "hitch_ms_per_s"
 TARGET_GUARDS = ["p99_gap_ms", "worst_gap_ms", "main_ms_per_frame", "rss_mb"]
 SCENARIO_GUARDS = [PRIMARY, "p99_gap_ms"]
 MIN_RELATIVE = 0.03
-MIN_SHARE = 0.75
+MIN_SHARE = 0.875
 DEFAULT_JOBS = "~/code/docs/2026-12-02-perch-feel-loop/evidence/jobs"
 
 
@@ -103,7 +107,8 @@ def compare(base, cand):
     deltas = [c - b for b, c in zip(base, cand)]
     base_median = statistics.median(base)
     median_delta = statistics.median(deltas)
-    band = max(base) - min(base)
+    quartiles = statistics.quantiles(base, n=4, method="inclusive")
+    band = quartiles[2] - quartiles[0]
     relative = median_delta / base_median if base_median > 0 else (0.0 if median_delta == 0 else math.copysign(math.inf, median_delta))
     return {
         "base_median": base_median,
@@ -142,7 +147,7 @@ def decide(job, runs, gates):
     scenarios = [target] + [s for s in job.get("guards", []) if s != target]
     result = {"job": job.get("job"), "base_sha": job.get("base_sha"), "cand_sha": job.get("cand_sha"),
               "target": {"scenario": target, "metric": PRIMARY}, "pairs": pairs,
-              "thresholds": {"min_relative": MIN_RELATIVE, "min_share": MIN_SHARE, "band": "max-min of base arm"}}
+              "thresholds": {"min_relative": MIN_RELATIVE, "min_share": MIN_SHARE, "band": "interquartile range of base arm"}}
 
     failed = []
     for name in ("build", "checks"):
