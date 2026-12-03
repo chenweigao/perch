@@ -1311,7 +1311,6 @@ private final class ConversationDocumentView: NSView {
             // Give a cold host its real window and width before asking SwiftUI
             // for its size. Measuring detached builds a graph that attachment
             // immediately invalidates and lays out again.
-            if controller.view.isHidden { controller.view.isHidden = false }
             if !mounted.contains(id) { entered += 1 }
             if controller.view.superview !== self {
                 controller.layout(frame: CGRect(x: 0, y: rowY, width: columnWidth, height: heights[index]), contentHeight: heights[index])
@@ -1362,10 +1361,11 @@ private final class ConversationDocumentView: NSView {
         #endif
         let leaving = mounted.subtracting(nextMounted)
         exited = leaving.count
+        // Detach exited rows: a hidden-but-attached view still receives AppKit's
+        // per-scroll-step visible-rect invalidation and redraws. The mount pass
+        // reattaches on re-entry (superview !== self).
         for id in leaving {
-            guard let controller = controllers[id] else { continue }
-            if controller.keepsViewForReuse { controller.view.isHidden = true }
-            else { controller.view.removeFromSuperview() }
+            controllers[id]?.view.removeFromSuperview()
         }
         mounted = nextMounted
         laidOutRange = nextRange
