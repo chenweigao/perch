@@ -958,7 +958,24 @@ private final class ConversationDocumentView: NSView {
                                appearance: ConversationEntryAppearance) -> Bool {
         let changedSession = self.sessionId != sessionId
         let changedAppearance = rowAppearance != appearance
-        guard changedSession || changedAppearance || contents != next else { return false }
+        // One index pass replaces the former whole-array equality test plus two zip
+        // passes. Rows that compare equal necessarily share id/isProcess/isStageNote
+        // (all derive from storage the == compares), so only differing rows pay the
+        // structural comparison.
+        var structureChanged = changedSession || contents.count != next.count
+        var changedRows: [Int] = []
+        if !structureChanged {
+            for index in next.indices where contents[index] != next[index] {
+                changedRows.append(index)
+                let old = contents[index], new = next[index]
+                if old.entry.id != new.entry.id || old.entry.isProcess != new.entry.isProcess
+                    || old.isStageNote != new.isStageNote {
+                    structureChanged = true
+                    break
+                }
+            }
+        }
+        guard changedSession || changedAppearance || structureChanged || !changedRows.isEmpty else { return false }
         #if TRANSCRIPT_CHECKS
         let start = CACurrentMediaTime()
         defer { NavigationRenderMetrics.record("document_reconcile", since: start) }
@@ -991,10 +1008,6 @@ private final class ConversationDocumentView: NSView {
             self.sessionId = sessionId
             highlight = nil
         }
-        let structureChanged = changedSession || contents.count != next.count || !zip(contents, next).allSatisfy {
-            $0.entry.id == $1.entry.id && $0.entry.isProcess == $1.entry.isProcess
-                && $0.isStageNote == $1.isStageNote
-        }
         if changedSession || changedAppearance { measuredSizes.removeAll(keepingCapacity: true) }
         if structureChanged {
             // Completing a turn folds several rows at once. Preserve the reading
@@ -1025,7 +1038,10 @@ private final class ConversationDocumentView: NSView {
             contents = next
             rebuildOffsets()
         } else {
-            for (old, new) in zip(contents, next) where changedAppearance || old != new {
+            // An appearance change repaints every row; otherwise only rows whose
+            // value differs, found by the single pass above.
+            for index in changedAppearance ? Array(next.indices) : changedRows {
+                let new = next[index]
                 let id = new.entry.id
                 measuredSizes.removeValue(forKey: id)
                 controllers[id]?.update(new, appearance: appearance)
