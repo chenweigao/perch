@@ -21,17 +21,20 @@ enum FeelCensus {
 
     private enum Table: Int, CaseIterable {
         case display, layout, updateLayer, needsDisplay, layerNeedsDisplay, needsLayout,
-             frameSizeChanged, frameSizeSame, frameOriginChanged, frameOriginSame
+             frameSizeChanged, frameSizeSame, frameOriginChanged, frameOriginSame,
+             layerDirtyFullyVisible, layerDirtyPartlyVisible
 
         var key: String {
             ["display", "layout", "update_layer", "needs_display", "layer_needs_display", "needs_layout",
-             "frame_size_changed", "frame_size_same", "frame_origin_changed", "frame_origin_same"][rawValue]
+             "frame_size_changed", "frame_size_same", "frame_origin_changed", "frame_origin_same",
+             "layer_dirty_fully_visible", "layer_dirty_partly_visible"][rawValue]
         }
         /// Name of the second number a table accumulates, if any.
         var other: String? {
             switch self {
             case .display: "megapixels"
             case .layout: "ms_exclusive"
+            case .layerDirtyFullyVisible, .layerDirtyPartlyVisible: "dirty_fraction_sum"
             default: nil
             }
         }
@@ -331,6 +334,14 @@ enum FeelCensus {
             let cls = owner(ofLayer: layer)
             record(.layerNeedsDisplay, cls)
             stack(.layerNeedsDisplay, cls)
+            // Is the owning view entirely on screen, and how much of its layer is marked?
+            if let each = layer as? CALayer, let view = each.delegate as? NSView {
+                let area = each.bounds.width * each.bounds.height
+                let dirty = rect.intersection(each.bounds)
+                let fraction = area > 0 && !dirty.isNull ? Double(dirty.width * dirty.height / area) : 0
+                let full = view.bounds.width > 0 && view.visibleRect.size == view.bounds.size
+                record(full ? .layerDirtyFullyVisible : .layerDirtyPartlyVisible, cls, other: fraction)
+            }
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
     }
