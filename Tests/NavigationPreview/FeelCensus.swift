@@ -23,13 +23,15 @@ enum FeelCensus {
         case display, layout, updateLayer, needsDisplay, layerNeedsDisplay, needsLayout,
              frameSizeChanged, frameSizeSame, frameOriginChanged, frameOriginSame,
              layerDirtyFullyVisible, layerDirtyPartlyVisible, layerDirtyOffscreen, layerDirtyHidden,
-             displayFullyVisible, displayPartlyVisible, displayOffscreen, displayHidden
+             displayFullyVisible, displayPartlyVisible, displayOffscreen, displayHidden,
+             invalidateIntrinsic
 
         var key: String {
             ["display", "layout", "update_layer", "needs_display", "layer_needs_display", "needs_layout",
              "frame_size_changed", "frame_size_same", "frame_origin_changed", "frame_origin_same",
              "layer_dirty_fully_visible", "layer_dirty_partly_visible", "layer_dirty_offscreen", "layer_dirty_hidden",
-             "display_fully_visible", "display_partly_visible", "display_offscreen", "display_hidden"][rawValue]
+             "display_fully_visible", "display_partly_visible", "display_offscreen", "display_hidden",
+             "invalidate_intrinsic"][rawValue]
         }
         /// Name of the second number a table accumulates, if any.
         var other: String? {
@@ -152,6 +154,7 @@ enum FeelCensus {
             NSSelectorFromString("setFrameSize:"): hookFrameSize,
             NSSelectorFromString("setFrameOrigin:"): hookFrameOrigin,
             NSSelectorFromString("updateLayer"): hookUpdateLayer,
+            NSSelectorFromString("invalidateIntrinsicContentSize"): hookInvalidateIntrinsic,
         ]
         let layerHooks: [Selector: (AnyClass, Method) -> Void] = [NSSelectorFromString("display"): hookDisplay]
         // Marking dirty: only the base implementations, so a request counts once.
@@ -271,6 +274,19 @@ enum FeelCensus {
             original(view, selector)
             updating = previous
             if let concrete = object_getClass(view) { record(.updateLayer, concrete, ms: (CACurrentMediaTime() - start) * 1000) }
+        }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+
+    /// SwiftUI relays layout when a hosted platform view invalidates its intrinsic size.
+    private static func hookInvalidateIntrinsic(_ cls: AnyClass, _ method: Method) {
+        let selector = method_getName(method)
+        let original = unsafeBitCast(method_getImplementation(method), to: Plain.self)
+        let block: @convention(block) (AnyObject) -> Void = { view in
+            original(view, selector)
+            guard recording, Thread.isMainThread, let concrete = object_getClass(view) else { return }
+            record(.invalidateIntrinsic, concrete)
+            stack(.invalidateIntrinsic, concrete)
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
     }
