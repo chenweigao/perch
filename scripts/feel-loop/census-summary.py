@@ -14,7 +14,8 @@ import json
 import re
 
 TABLES = [("display", "ms"), ("layout", "ms_exclusive"), ("layer_needs_display", "count"),
-          ("layer_dirty_fully_visible", "count"), ("layer_dirty_partly_visible", "count"),
+          ("display_fully_visible", "ms"), ("display_partly_visible", "ms"), ("display_offscreen", "ms"),
+          ("layer_dirty_fully_visible", "count"), ("layer_dirty_partly_visible", "count"), ("layer_dirty_offscreen", "count"),
           ("needs_display", "count"), ("needs_layout", "count"), ("frame_size_changed", "count")]
 
 

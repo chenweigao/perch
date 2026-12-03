@@ -22,19 +22,21 @@ enum FeelCensus {
     private enum Table: Int, CaseIterable {
         case display, layout, updateLayer, needsDisplay, layerNeedsDisplay, needsLayout,
              frameSizeChanged, frameSizeSame, frameOriginChanged, frameOriginSame,
-             layerDirtyFullyVisible, layerDirtyPartlyVisible
+             layerDirtyFullyVisible, layerDirtyPartlyVisible, layerDirtyOffscreen,
+             displayFullyVisible, displayPartlyVisible, displayOffscreen
 
         var key: String {
             ["display", "layout", "update_layer", "needs_display", "layer_needs_display", "needs_layout",
              "frame_size_changed", "frame_size_same", "frame_origin_changed", "frame_origin_same",
-             "layer_dirty_fully_visible", "layer_dirty_partly_visible"][rawValue]
+             "layer_dirty_fully_visible", "layer_dirty_partly_visible", "layer_dirty_offscreen",
+             "display_fully_visible", "display_partly_visible", "display_offscreen"][rawValue]
         }
         /// Name of the second number a table accumulates, if any.
         var other: String? {
             switch self {
             case .display: "megapixels"
             case .layout: "ms_exclusive"
-            case .layerDirtyFullyVisible, .layerDirtyPartlyVisible: "dirty_fraction_sum"
+            case .layerDirtyFullyVisible, .layerDirtyPartlyVisible, .layerDirtyOffscreen: "dirty_fraction_sum"
             default: nil
             }
         }
@@ -105,14 +107,18 @@ enum FeelCensus {
         stacks[key, default: 0] += 1
     }
 
-    /// Whether `view` lies entirely inside the outermost scroll view's clip. Not
+    private enum Visibility { case fully, partly, offscreen, unknown }
+
+    /// Where `view` sits against the outermost scroll view's clip. Not
     /// `visibleRect`: AppKit asserts if that is computed while it is invalidating
     /// visible rects, which is exactly when layers get marked here.
-    private static func fullyVisible(_ view: NSView) -> Bool {
+    private static func visibility(_ view: NSView) -> Visibility {
         var scroll = view.enclosingScrollView
         while let outer = scroll?.enclosingScrollView { scroll = outer }
-        guard let clip = scroll?.contentView, view.bounds.width > 0, view.bounds.height > 0 else { return false }
-        return clip.bounds.contains(view.convert(view.bounds, to: clip))
+        guard let clip = scroll?.contentView, view.bounds.width > 0, view.bounds.height > 0 else { return .unknown }
+        let rect = view.convert(view.bounds, to: clip)
+        if clip.bounds.contains(rect) { return .fully }
+        return clip.bounds.intersects(rect) ? .partly : .offscreen
     }
 
     private static func owner(ofLayer object: AnyObject) -> AnyClass {
@@ -272,7 +278,16 @@ enum FeelCensus {
             if let each = layer as? CALayer {
                 area = Double(each.bounds.width * each.bounds.height * each.contentsScale * each.contentsScale) / 1_000_000
             }
-            record(.display, owner(ofLayer: layer), ms: ms, other: area)
+            let cls = owner(ofLayer: layer)
+            record(.display, cls, ms: ms, other: area)
+            if let each = layer as? CALayer, let view = each.delegate as? NSView {
+                switch visibility(view) {
+                case .fully: record(.displayFullyVisible, cls, ms: ms)
+                case .partly: record(.displayPartlyVisible, cls, ms: ms)
+                case .offscreen: record(.displayOffscreen, cls, ms: ms)
+                case .unknown: break
+                }
+            }
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
     }
@@ -349,7 +364,12 @@ enum FeelCensus {
                 let area = each.bounds.width * each.bounds.height
                 let dirty = rect.intersection(each.bounds)
                 let fraction = area > 0 && !dirty.isNull ? Double(dirty.width * dirty.height / area) : 0
-                record(fullyVisible(view) ? .layerDirtyFullyVisible : .layerDirtyPartlyVisible, cls, other: fraction)
+                switch visibility(view) {
+                case .fully: record(.layerDirtyFullyVisible, cls, other: fraction)
+                case .partly: record(.layerDirtyPartlyVisible, cls, other: fraction)
+                case .offscreen: record(.layerDirtyOffscreen, cls, other: fraction)
+                case .unknown: break
+                }
             }
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
