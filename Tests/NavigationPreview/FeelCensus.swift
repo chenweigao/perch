@@ -122,6 +122,19 @@ enum FeelCensus {
         return clip.bounds.intersects(rect) ? .partly : .offscreen
     }
 
+    /// Is the layer's view entirely on screen, at the edge, offscreen or hidden,
+    /// and what fraction of the layer was marked (1 for a whole-layer request)?
+    private static func classifyDirty(_ layer: AnyObject, _ cls: AnyClass, fraction: Double) {
+        guard let each = layer as? CALayer, let view = each.delegate as? NSView else { return }
+        switch visibility(view) {
+        case .fully: record(.layerDirtyFullyVisible, cls, other: fraction)
+        case .partly: record(.layerDirtyPartlyVisible, cls, other: fraction)
+        case .offscreen: record(.layerDirtyOffscreen, cls, other: fraction)
+        case .hidden: record(.layerDirtyHidden, cls, other: fraction)
+        case .unknown: break
+        }
+    }
+
     private static func owner(ofLayer object: AnyObject) -> AnyClass {
         if let layer = object as? CALayer, let delegate = layer.delegate, let cls = object_getClass(delegate as AnyObject) {
             return cls
@@ -346,6 +359,7 @@ enum FeelCensus {
             let cls = owner(ofLayer: layer)
             record(.layerNeedsDisplay, cls)
             stack(.layerNeedsDisplay, cls)
+            classifyDirty(layer, cls, fraction: 1)
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
     }
@@ -361,18 +375,10 @@ enum FeelCensus {
             let cls = owner(ofLayer: layer)
             record(.layerNeedsDisplay, cls)
             stack(.layerNeedsDisplay, cls)
-            // Is the owning view entirely on screen, and how much of its layer is marked?
-            if let each = layer as? CALayer, let view = each.delegate as? NSView {
+            if let each = layer as? CALayer {
                 let area = each.bounds.width * each.bounds.height
                 let dirty = rect.intersection(each.bounds)
-                let fraction = area > 0 && !dirty.isNull ? Double(dirty.width * dirty.height / area) : 0
-                switch visibility(view) {
-                case .fully: record(.layerDirtyFullyVisible, cls, other: fraction)
-                case .partly: record(.layerDirtyPartlyVisible, cls, other: fraction)
-                case .offscreen: record(.layerDirtyOffscreen, cls, other: fraction)
-                case .hidden: record(.layerDirtyHidden, cls, other: fraction)
-                case .unknown: break
-                }
+                classifyDirty(layer, cls, fraction: area > 0 && !dirty.isNull ? Double(dirty.width * dirty.height / area) : 0)
             }
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
