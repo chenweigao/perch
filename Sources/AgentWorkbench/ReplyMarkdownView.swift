@@ -2144,7 +2144,30 @@ struct ReplyActionButtonStyle: ButtonStyle {
             .background(
                 (configuration.isPressed ? WorkbenchTheme.Fill.pressed : hovered ? WorkbenchTheme.Fill.hover : Color.clear),
                 in: RoundedRectangle(cornerRadius: WorkbenchTheme.Composer.CompactShape.cornerRadius, style: .continuous))
-            .onHover { hovered = $0 }
+            .background(ReplyHoverTracker(hovered: $hovered))
+    }
+}
+
+/// Hover through an AppKit tracking area. SwiftUI's `onHover` registers its hosting
+/// view for window-geometry changes, so every scroll step re-lays out the action
+/// bar of every mounted reply; an `.inVisibleRect` area follows scrolling in AppKit.
+private struct ReplyHoverTracker: NSViewRepresentable {
+    @Binding var hovered: Bool
+    func makeNSView(context: Context) -> TrackerView { TrackerView(hovered: $hovered) }
+    func updateNSView(_ view: TrackerView, context: Context) { view.hovered = $hovered }
+
+    final class TrackerView: NSView {
+        var hovered: Binding<Bool>
+        init(hovered: Binding<Bool>) {
+            self.hovered = hovered
+            super.init(frame: .zero)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                           owner: self, userInfo: nil))
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func mouseEntered(with event: NSEvent) { if !hovered.wrappedValue { hovered.wrappedValue = true } }
+        override func mouseExited(with event: NSEvent) { if hovered.wrappedValue { hovered.wrappedValue = false } }
     }
 }
 
