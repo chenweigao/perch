@@ -4,6 +4,7 @@
 #   ab-dispatch.sh BASE CAND SCENARIO [--pairs N] [--guards "S1 ..."]   A/B job (MEASURE)
 #   ab-dispatch.sh --baseline SHA [--runs N] [--scenarios "S1 S2 S3 S4 S5"]
 #   ab-dispatch.sh --attribution SHA S1 [S2 ...]                       (attribution.sh uses this)
+#   ab-dispatch.sh --census SHA S1 [S2 ...]                            (audit: who redraws and why)
 #
 # Prints two lines, "JOB <name>" and "DISPATCHED_AT <ISO time>", and records the
 # request in LOOP/evidence/jobs/<name>/dispatch.json. Then poll with
@@ -23,6 +24,7 @@ kind=ab pairs=8 runs=8 guards="" scenarios="S1 S2 S3 S4 S5"
 case "${1:-}" in
     --baseline) kind=baseline; base="${2:?sha}"; shift 2 ;;
     --attribution) kind=attribution; base="${2:?sha}"; shift 2; scenarios="$*"; set -- ;;
+    --census) kind=census; base="${2:?sha}"; shift 2; scenarios="$*"; set -- ;;
     -*|"") die "usage: ab-dispatch.sh BASE CAND SCENARIO [--pairs N] [--guards \"S1\"]" ;;
     *) base="$1"; cand="${2:?candidate sha}"; target="${3:?scenario}"; shift 3; guards="S1" ;;
 esac
@@ -57,6 +59,7 @@ case "$kind" in
     ab) job="feel-r${round:-0}-$(echo "$target" | tr 'A-Z' 'a-z')-$stamp" ;;
     baseline) job="feel-baseline-$stamp" ;;
     attribution) job="feel-attr-$stamp" ;;
+    census) job="feel-census-$stamp" ;;
 esac
 dispatched="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 remote_dir="feel-loop/jobs/$job"
@@ -82,6 +85,7 @@ case "$kind" in
     ab) args="ab --base $base --cand $cand --target $target --pairs $pairs${guards:+ --guards $guards}" ;;
     baseline) args="baseline --sha $base --runs $runs --scenarios $scenarios" ;;
     attribution) args="attribution --sha $base --scenarios $scenarios" ;;
+    census) args="census --sha $base --scenarios $scenarios" ;;
 esac
 jobfile="$(mktemp)"
 trap 'rm -f "$jobfile"' EXIT

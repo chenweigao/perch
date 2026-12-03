@@ -1,6 +1,6 @@
 #!/bin/bash
 # Report a feel-loop job's state; once it has finished, fetch its results into
-# LOOP/evidence/jobs/<job>/ (attribution reports also to LOOP/evidence/attribution-<date>.json).
+# LOOP/evidence/jobs/<job>/ (attribution and census reports also to LOOP/evidence/<kind>-<date>.json).
 #
 #   ab-status.sh JOB
 #
@@ -46,7 +46,7 @@ shopt -s nullglob
 for f in build-*.log workbench-checks.log; do [ -e "\$f" ] && tail -n 120 "\$f" > "\$f.tail"; done
 tail -n 3 ~/Library/PerfRunner/results/$job.log > runner.tail 2>/dev/null
 files=()
-for f in job.json runs.jsonl gates.json status.json job.log attribution.json build.json layout.json runner.tail *.log.tail; do
+for f in job.json runs.jsonl gates.json status.json job.log attribution.json census.json build.json layout.json runner.tail *.log.tail; do
     [ -e "\$f" ] && files+=("\$f")
 done
 tar czf - "\${files[@]}"
@@ -56,13 +56,14 @@ if [ "$state" = finished-no-status ] || [ ! -e "$out/status.json" ]; then
     echo "failed: job ended without a status (see $out/runner.tail)"; exit 1
 fi
 result="$(field "$out/status.json" state)"
-if [ -e "$out/attribution.json" ]; then
-    dest="$LOOP/evidence/attribution-$(date +%Y%m%d).json"; n=2
-    while [ -e "$dest" ] && ! cmp -s "$dest" "$out/attribution.json"; do
-        dest="$LOOP/evidence/attribution-$(date +%Y%m%d)-$n.json"; n=$((n + 1))
+for report in attribution census; do
+    [ -e "$out/$report.json" ] || continue
+    dest="$LOOP/evidence/$report-$(date +%Y%m%d).json"; n=2
+    while [ -e "$dest" ] && ! cmp -s "$dest" "$out/$report.json"; do
+        dest="$LOOP/evidence/$report-$(date +%Y%m%d)-$n.json"; n=$((n + 1))
     done
-    cp "$out/attribution.json" "$dest"
-fi
+    cp "$out/$report.json" "$dest"
+done
 if [ "$result" = done ]; then echo "done"; exit 0; fi
 echo "failed: $(field "$out/status.json" error)"
 exit 1
