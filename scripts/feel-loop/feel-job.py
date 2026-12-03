@@ -653,6 +653,41 @@ def attribution(args):
         kill_strays()
 
 
+def census(args):
+    """Audit probe: one run per scenario with FEEL_CENSUS=1, which hooks AppKit and
+    Core Animation to count redraws, layout passes, frame changes and the stacks
+    that mark views dirty (Tests/NavigationPreview/FeelCensus.swift). The hooks
+    slow every call they wrap, so these runs never feed an A/B or a baseline."""
+    job = Job(args.out, args.job, "census")
+    meta = {"job": args.job, "kind": "census", "sha": args.sha, "scenarios": args.scenarios,
+            "dispatched": args.dispatched, "started": now(), "host": os.uname().nodename}
+    write_json(job.out / "job.json", meta)
+    try:
+        job.status("building")
+        fetch(job, [args.sha])
+        build = build_arm(job, "base", args.sha)
+        write_json(job.out / "build.json", build)
+        if not build["passed"]:
+            job.status("failed", error="build failed")
+            return
+        report = {"job": args.job, "sha": args.sha, "scenarios": {}}
+        for scenario in args.scenarios:
+            job.status("census", scenario=scenario)
+            result = run_app(job, build["app"], scenario, job.out / ("census-%s" % scenario), extra={"FEEL_CENSUS": "1"})
+            detail = result.get("detail") or {}
+            report["scenarios"][scenario] = {"status": result.get("status"), "error": result.get("error"),
+                                             "metrics_with_hooks": result.get("metrics"), "census": detail.get("census"),
+                                             "blame_probes": detail.get("blame")}
+            write_json(job.out / "census.json", report)
+            job.say("census %s %s" % (scenario, result.get("status")))
+        job.status("done")
+    except Exception as error:  # noqa: BLE001
+        job.say("job failed: %r" % (error,))
+        job.status("failed", error=str(error))
+    finally:
+        kill_strays()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="kind", required=True)
@@ -669,12 +704,15 @@ def main(argv=None):
     three = sub.add_parser("attribution")
     three.add_argument("--sha", required=True)
     three.add_argument("--scenarios", nargs="+", default=["S1", "S2"])
-    for each in (one, two, three):
+    four = sub.add_parser("census")
+    four.add_argument("--sha", required=True)
+    four.add_argument("--scenarios", nargs="+", default=["S1", "S2"])
+    for each in (one, two, three, four):
         each.add_argument("--job", required=True)
         each.add_argument("--out", required=True)
         each.add_argument("--dispatched", default="")
     args = parser.parse_args(argv)
-    {"ab": ab, "baseline": baseline, "attribution": attribution}[args.kind](args)
+    {"ab": ab, "baseline": baseline, "attribution": attribution, "census": census}[args.kind](args)
 
 
 if __name__ == "__main__":

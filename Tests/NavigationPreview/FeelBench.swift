@@ -550,12 +550,14 @@ final class FeelRunner: NSObject {
         NavigationRenderMetrics.stages = [:]
         NavigationRenderMetrics.counters = [:]
         meter.start()
+        FeelCensus.start()
         os_signpost(.begin, log: feelSignposts, name: "FeelWindow", signpostID: signpost, "%{public}s", FeelBench.scenario)
     }
 
     private func endWindow(_ now: Double) {
         windowEnd = now
         meter.stop()
+        FeelCensus.stop()
         os_signpost(.end, log: feelSignposts, name: "FeelWindow", signpostID: signpost)
         stages = NavigationRenderMetrics.report
         counters = NavigationRenderMetrics.counterReport
@@ -758,6 +760,7 @@ final class FeelRunner: NSObject {
         detail["input"] = input.report.merging(["calibration": calibration, "cursor_warped": cursor]) { a, _ in a }
         detail["blame"] = blame()
         detail["counters_top"] = topCounters()
+        if FeelCensus.enabled { detail["census"] = FeelCensus.report() }
         detail["doc_height_before"] = heightBefore
         detail["travel_points_by_step"] = travel.mapValues { Double($0) }
         detail["travel_points"] = Double(travel.values.reduce(0, +))
