@@ -105,6 +105,16 @@ enum FeelCensus {
         stacks[key, default: 0] += 1
     }
 
+    /// Whether `view` lies entirely inside the outermost scroll view's clip. Not
+    /// `visibleRect`: AppKit asserts if that is computed while it is invalidating
+    /// visible rects, which is exactly when layers get marked here.
+    private static func fullyVisible(_ view: NSView) -> Bool {
+        var scroll = view.enclosingScrollView
+        while let outer = scroll?.enclosingScrollView { scroll = outer }
+        guard let clip = scroll?.contentView, view.bounds.width > 0, view.bounds.height > 0 else { return false }
+        return clip.bounds.contains(view.convert(view.bounds, to: clip))
+    }
+
     private static func owner(ofLayer object: AnyObject) -> AnyClass {
         if let layer = object as? CALayer, let delegate = layer.delegate, let cls = object_getClass(delegate as AnyObject) {
             return cls
@@ -339,8 +349,7 @@ enum FeelCensus {
                 let area = each.bounds.width * each.bounds.height
                 let dirty = rect.intersection(each.bounds)
                 let fraction = area > 0 && !dirty.isNull ? Double(dirty.width * dirty.height / area) : 0
-                let full = view.bounds.width > 0 && view.visibleRect.size == view.bounds.size
-                record(full ? .layerDirtyFullyVisible : .layerDirtyPartlyVisible, cls, other: fraction)
+                record(fullyVisible(view) ? .layerDirtyFullyVisible : .layerDirtyPartlyVisible, cls, other: fraction)
             }
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
