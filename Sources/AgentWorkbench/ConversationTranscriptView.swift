@@ -418,8 +418,6 @@ struct ConversationTranscript: View {
     }
 }
 
-/// Isolates measured-height state from `ConversationTranscript.body` so height
-/// publications during streaming never re-project the transcript rows.
 /// The projected rows, handed to SwiftUI by reference. As a plain array SwiftUI
 /// compares old and new inputs element by element (`Array ==` over every row) on
 /// each update; the document decides what changed from `contentIdentity` anyway.
@@ -428,6 +426,8 @@ private final class ConversationRows {
     init(_ rows: [ConversationEntryView]) { self.rows = rows }
 }
 
+/// Isolates measured-height state from `ConversationTranscript.body` so height
+/// publications during streaming never re-project the transcript rows.
 private struct ConversationDocumentSizingHost: View {
     let rows: ConversationRows
     let contentIdentity: ConversationContentIdentity
