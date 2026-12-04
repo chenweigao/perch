@@ -259,6 +259,19 @@ enum UserMessageStyle {
     static let cornerRadius = WorkbenchTheme.Radius.card
     /// The prompt bubble spans at most 72 % of the reading column.
     static let maxWidthRatio: CGFloat = 0.72
+
+    /// The bubble's width in whole points: its text up to `maxWidthRatio` of the
+    /// column. A fractional width (0.72 of most columns) puts the bubble's leading
+    /// edge, and its text, off the pixel grid, where the text's rasterization then
+    /// depends on how the row reached its final size.
+    static func bubbleWidth(ideal: CGFloat, column: CGFloat) -> CGFloat {
+        min(ideal.rounded(.up), (column * maxWidthRatio).rounded(.down))
+    }
+
+    /// The bubble's leading edge against the column's trailing edge, in whole points.
+    static func bubbleX(bubbleWidth: CGFloat, column: CGFloat) -> CGFloat {
+        (column - bubbleWidth).rounded(.down)
+    }
     /// A new turn opens with air above its prompt, apart from the previous reply.
     static let topSpacing: CGFloat = 24
     static var paragraphSpacing: CGFloat { ReplyStyle.paragraphSpacing }
@@ -1377,9 +1390,8 @@ final class NativeUserMessageView: NSView {
     }
     private func measurements(width: CGFloat) -> (bubbleWidth: CGFloat, sizes: [CGSize]) {
         let contentPadding = UserMessageStyle.horizontalPadding * 2
-        let maxBubble = width * UserMessageStyle.maxWidthRatio
         let ideal = (texts.map { $0.measure(width: nil).width }.max() ?? 0) + contentPadding
-        let bubbleWidth = min(ideal, maxBubble)
+        let bubbleWidth = UserMessageStyle.bubbleWidth(ideal: ideal, column: width)
         return (bubbleWidth, texts.map { $0.measure(width: max(1, bubbleWidth - contentPadding)) })
     }
     func measure(width: CGFloat) -> CGSize {
@@ -1394,7 +1406,7 @@ final class NativeUserMessageView: NSView {
     }
     func place(width: CGFloat) {
         let layout = measurements(width: width)
-        let x = width - layout.bubbleWidth
+        let x = UserMessageStyle.bubbleX(bubbleWidth: layout.bubbleWidth, column: width)
         let natural = layout.sizes.reduce(CGFloat.zero) { $0 + $1.height } + CGFloat(max(0, layout.sizes.count - 1)) * UserMessageStyle.paragraphSpacing
         let folds = natural > UserMessageStyle.foldThreshold
         let visible = folds && !expanded ? UserMessageStyle.collapsedHeight : natural

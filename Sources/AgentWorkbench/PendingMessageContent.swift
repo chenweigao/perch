@@ -66,7 +66,7 @@ struct PendingMessageContent<Controls: View>: View {
 private struct PendingBubbleLayout: Layout {
     private func measure(width: CGFloat, subview: LayoutSubview) -> CGSize {
         let idealWidth = subview.sizeThatFits(.unspecified).width
-        return subview.sizeThatFits(ProposedViewSize(width: min(idealWidth, width * UserMessageStyle.maxWidthRatio), height: nil))
+        return subview.sizeThatFits(ProposedViewSize(width: UserMessageStyle.bubbleWidth(ideal: idealWidth, column: width), height: nil))
     }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let bubble = subviews.first else { return .zero }
@@ -75,8 +75,9 @@ private struct PendingBubbleLayout: Layout {
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let bubble = subviews.first else { return }
-        bubble.place(at: CGPoint(x: bounds.maxX, y: bounds.minY), anchor: .topTrailing,
-                     proposal: ProposedViewSize(measure(width: bounds.width, subview: bubble)))
+        let size = measure(width: bounds.width, subview: bubble)
+        let x = bounds.minX + UserMessageStyle.bubbleX(bubbleWidth: size.width, column: bounds.width)
+        bubble.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(size))
     }
 }
 
