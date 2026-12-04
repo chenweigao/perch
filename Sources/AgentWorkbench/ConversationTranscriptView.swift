@@ -390,7 +390,7 @@ struct ConversationTranscript: View {
         }
         let _ = PerfDiagnostics.end("snapshot_projection", projectionProbe,
                                     detail: "messages=\(messages.count) rows=\(contents.count)")
-        ConversationDocumentSizingHost(contents: contents, contentIdentity: identity, navigation: snapshot.navigation,
+        ConversationDocumentSizingHost(rows: ConversationRows(contents), contentIdentity: identity, navigation: snapshot.navigation,
                                        sessionId: sessionId, key: key, appearance: ConversationEntryAppearance(environment),
                                        foldParents: foldParents, viewport: environment.conversationViewport,
                                        layout: documentLayout, suspended: isSuspended,
@@ -418,10 +418,18 @@ struct ConversationTranscript: View {
     }
 }
 
+/// The projected rows, handed to SwiftUI by reference. As a plain array SwiftUI
+/// compares old and new inputs element by element (`Array ==` over every row) on
+/// each update; the document decides what changed from `contentIdentity` anyway.
+private final class ConversationRows {
+    let rows: [ConversationEntryView]
+    init(_ rows: [ConversationEntryView]) { self.rows = rows }
+}
+
 /// Isolates measured-height state from `ConversationTranscript.body` so height
 /// publications during streaming never re-project the transcript rows.
 private struct ConversationDocumentSizingHost: View {
-    let contents: [ConversationEntryView]
+    let rows: ConversationRows
     let contentIdentity: ConversationContentIdentity
     let navigation: [ConversationTurnSummary]
     let sessionId: String
@@ -434,7 +442,7 @@ private struct ConversationDocumentSizingHost: View {
     let waitsForInitialPosition: Bool
     @State private var measured: (session: String, height: CGFloat)?
     var body: some View {
-        ConversationDocumentHost(contents: contents, contentIdentity: contentIdentity, navigation: navigation, sessionId: key,
+        ConversationDocumentHost(rows: rows, contentIdentity: contentIdentity, navigation: navigation, sessionId: key,
                                  appearance: appearance, foldParents: foldParents,
                                  viewport: viewport,
                                  layout: layout, measuredHeight: measured?.session == sessionId ? measured?.height : nil,
@@ -457,7 +465,7 @@ private struct ConversationDocumentSizingHost: View {
 }
 
 private struct ConversationDocumentHost: NSViewRepresentable {
-    let contents: [ConversationEntryView]
+    let rows: ConversationRows
     let contentIdentity: ConversationContentIdentity
     let navigation: [ConversationTurnSummary]
     let sessionId: String
@@ -480,7 +488,7 @@ private struct ConversationDocumentHost: NSViewRepresentable {
     func updateNSView(_ view: ConversationDocumentView, context: Context) {
         guard !suspended else { view.suspend(); return }
         view.heightChanged = heightChanged
-        view.configure(contents, contentIdentity: contentIdentity, navigation: navigation, sessionId: sessionId, appearance: appearance,
+        view.configure(rows.rows, contentIdentity: contentIdentity, navigation: navigation, sessionId: sessionId, appearance: appearance,
                        viewport: viewport, foldParents: foldParents, contentOriginY: layout.originY, waitsForInitialPosition: waitsForInitialPosition)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: ConversationDocumentView, context: Context) -> CGSize? {
