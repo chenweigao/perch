@@ -13,22 +13,23 @@ private struct CanvasNavigationFixture: View {
     let state: CanvasNavigationState
     /// A stand-in for the activity bar and composer floating over the transcript.
     var barHeight: CGFloat?
+    @State private var conversationScroll = ConversationScrollController()
     private var transcript: some View {
         Group {
             KimiMarkdown(text: String(repeating: "正文阅读位置不会因导航按钮出现而改变。\n\n", count: 50))
-            Color.clear.frame(height: 1).id("canvas-tail")
+            Color.clear.frame(height: 1).conversationScrollAnchor("canvas-tail")
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { state.tail = $0 }
         }
     }
     var body: some View {
-        ScrollViewReader { proxy in
+        Group {
             let returnToLatest = {
                 state.returned += 1
                 state.visible = false
-                proxy.scrollTo("canvas-tail", anchor: .bottom)
+                conversationScroll.scrollTo("canvas-tail", anchor: .bottom)
             }
             if let barHeight {
-                ConversationScrollView(showsReturnToLatest: state.visible, hasNewReply: state.newContent,
+                ConversationScrollView(controller: conversationScroll, showsReturnToLatest: state.visible, hasNewReply: state.newContent,
                                        onReturnToLatest: returnToLatest) {
                     transcript
                 } bar: {
@@ -36,7 +37,7 @@ private struct CanvasNavigationFixture: View {
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { state.bar = $0 }
                 }
             } else {
-                ConversationScrollView(showsReturnToLatest: state.visible, hasNewReply: state.newContent,
+                ConversationScrollView(controller: conversationScroll, showsReturnToLatest: state.visible, hasNewReply: state.newContent,
                                        onReturnToLatest: returnToLatest) { transcript }
             }
         }

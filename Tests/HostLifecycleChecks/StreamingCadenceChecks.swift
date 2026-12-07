@@ -13,15 +13,14 @@ import WorkbenchCore
 private struct CadenceSurface: View {
     let model: CadenceFixture
     let native: Bool
+    @State private var conversationScroll = ConversationScrollController()
     var body: some View {
         Group {
             if native {
-                ScrollViewReader { proxy in
-                    ConversationScrollView(onContentSizeChange: { proxy.scrollTo("cadence-tail", anchor: .bottom) }) {
-                        ConversationTranscript(messages: model.messages, sessionId: "cadence-fixture", isRunning: model.running)
-                        Color.clear.frame(height: 1).id("cadence-tail")
-                    } bar: { Color.clear.frame(height: 26) }
-                }
+                ConversationScrollView(controller: conversationScroll, onContentSizeChange: { conversationScroll.scrollTo("cadence-tail", anchor: .bottom) }) {
+                    ConversationTranscript(messages: model.messages, sessionId: "cadence-fixture", isRunning: model.running)
+                    Color.clear.frame(height: 1).conversationScrollAnchor("cadence-tail")
+                } bar: { Color.clear.frame(height: 26) }
             } else {
                 ScrollView { SmoothReplyMarkdown(source: model.source, streaming: model.running,
                     sessionID: "cadence-hosted", messageID: "a", preparation: nil) }

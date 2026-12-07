@@ -104,8 +104,8 @@ FeelBench 的校准步（拖动必须精确移动指定距离）会机械验证�
 - R6 与每小时 tick 共用 mac-mini：PerfRunner 队列串行，冲突时 tick 作业优先；原型构建失败信息从作业日志取。
 - R7 夹具 delta 未获批前，S3 的跟随滚动在原型分支上不工作 → P3 的 S3 测量必须在夹具 delta 就位后做。
 
-## 7. 未决问题（owner）
+## 7. owner 决定（2026-12-07）
 
-1. 夹具 delta（3 个文件、每处 1 行）是否批准？不批则 S3/S5 相关测量无法进行，S1/S2 仍可测。
-2. 落地形态：一个大 PR，还是「容器替换」+「调用方切换」+「夹具」分批？
-3. `pending-interactions` 的 C2 等价物用 viewport API 还是保留一个仅生产侧的 SwiftUI 锚点通道？
+1. 夹具 delta：**批准**（FeelBench/App/JointInteraction 的 proxy.scrollTo → 新 API）。
+2. 落地形态：**一个大 PR**。
+3. `pending-interactions`：**走新 viewport/controller API**，不保留 SwiftUI 锚点通道。

@@ -219,6 +219,7 @@ final class RenderMarkerState {
 struct PerformanceTranscript: View {
     let conversation: KimiConversation
     let marker: RenderMarkerState
+    @State private var conversationScroll = ConversationScrollController()
     var body: some View {
         #if PERFORMANCE_BASELINE
         ScrollView {
@@ -229,11 +230,11 @@ struct PerformanceTranscript: View {
         }.defaultScrollAnchor(.bottom)
             .background { GeometryReader { geometry in LayoutMarker(size: geometry.size, reading: false, state: marker) } }
         #else
-        ScrollViewReader { proxy in
-            ConversationScrollView(onContentSizeChange: { proxy.scrollTo("bottom", anchor: .bottom) }) {
+        Group {
+            ConversationScrollView(controller: conversationScroll, onContentSizeChange: { conversationScroll.scrollTo("bottom", anchor: .bottom) }) {
                 ConversationTranscript(messages: conversation.displayMessages, sessionId: "performance-fixture", isRunning: true)
                 RenderMarker(count: (conversation.live?.assistantText.utf16.count ?? 0) + (conversation.live?.thinkingText.utf16.count ?? 0), state: marker)
-                    .frame(width: ReplyStyle.readingWidth, height: 1).id("bottom")
+                    .frame(width: ReplyStyle.readingWidth, height: 1).conversationScrollAnchor("bottom")
                     .background { GeometryReader { geometry in LayoutMarker(size: geometry.size, reading: true, state: marker) } }
             } bar: {
                 #if PERFORMANCE_LIVE_STATUS
@@ -247,7 +248,7 @@ struct PerformanceTranscript: View {
                 #endif
             }.task {
                 await Task.yield()
-                if !Task.isCancelled { proxy.scrollTo("bottom", anchor: .bottom) }
+                if !Task.isCancelled { conversationScroll.scrollTo("bottom", anchor: .bottom) }
             }
         }.background { GeometryReader { geometry in LayoutMarker(size: geometry.size, reading: false, state: marker) } }
         #endif
