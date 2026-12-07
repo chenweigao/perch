@@ -1034,7 +1034,7 @@ private final class ConversationDocumentView: NSView {
             let previous = Dictionary(uniqueKeysWithValues: zip(contents.map { $0.entry.id }, heights))
             indices = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($0.element.entry.id, $0.offset) })
             measuredSizes = measuredSizes.filter { indices[$0.key] != nil }
-            heights = next.map { previous[$0.entry.id] ?? ConversationReadingMemory.shared.measuredHeights[sessionId]?[$0.entry.id] ?? 160 }
+            heights = next.map { previous[$0.entry.id] ?? ConversationReadingMemory.shared.measuredHeights[sessionId]?[$0.entry.id] ?? reservedHeight($0) }
             for id in Array(controllers.keys) {
                 guard let index = indices[id] else {
                     controllers.removeValue(forKey: id)?.view.removeFromSuperview()
@@ -1059,6 +1059,24 @@ private final class ConversationDocumentView: NSView {
         }
         self.rowAppearance = appearance
         return structureChanged
+    }
+    /// First-pass height for a row that has never been measured, replacing the
+    /// flat 160pt reservation that misestimated every kind of row (measured:
+    /// folded process rows 28pt, user prompts 70pt up, assistant replies
+    /// 321–1582pt). One CJK glyph advances about one em, so body-size glyphs
+    /// per column width give the line count; the measured height replaces the
+    /// estimate as soon as the row reports.
+    private func reservedHeight(_ entry: ConversationEntryView) -> CGFloat {
+        if entry.isStageNote || entry.entry.isProcess { return 28 }
+        let length = entry.entry.messages.reduce(0) { total, message in
+            total + message.content.reduce(0) { $0 + ($1.text?.utf16.count ?? 0) }
+        }
+        let charsPerLine = max(8, columnWidth / ReplyStyle.bodySize)
+        let lines = max(1, ceil(CGFloat(length) / charsPerLine))
+        if entry.entry.messages.first?.isUserPrompt == true {
+            return min(276, 70 + (lines - 1) * ReplyStyle.lineHeight)
+        }
+        return min(1582, ReplyStyle.entryPartSpacing + 24 + lines * ReplyStyle.lineHeight)
     }
     /// Releasing hundreds of hosting graphs in the selection transaction stalls
     /// the main thread. Drain a small batch between frames, on AppKit's thread.
