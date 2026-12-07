@@ -281,7 +281,7 @@ private struct UserPromptFileMentionRow: View {
 private struct UserMessageLayout: Layout {
     private func measure(width: CGFloat, subview: LayoutSubview) -> CGSize {
         let idealWidth = subview.sizeThatFits(.unspecified).width
-        return subview.sizeThatFits(ProposedViewSize(width: min(idealWidth, width * UserMessageStyle.maxWidthRatio), height: nil))
+        return subview.sizeThatFits(ProposedViewSize(width: UserMessageStyle.bubbleWidth(ideal: idealWidth, column: width), height: nil))
     }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = max(1, proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ReplyStyle.readingWidth)
@@ -289,8 +289,8 @@ private struct UserMessageLayout: Layout {
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let size = measure(width: bounds.width, subview: subviews[0])
-        subviews[0].place(at: CGPoint(x: bounds.maxX, y: bounds.minY), anchor: .topTrailing,
-                          proposal: ProposedViewSize(size))
+        let x = bounds.minX + UserMessageStyle.bubbleX(bubbleWidth: size.width, column: bounds.width)
+        subviews[0].place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(size))
     }
 }
 
