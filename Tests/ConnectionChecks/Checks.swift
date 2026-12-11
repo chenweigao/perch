@@ -620,6 +620,7 @@ struct ConnectionChecks {
         try await checkClaudeAttachments()
         try await checkOmpAttachments()
         try await checkDshAttachments()
+        try await checkQoderAttachments()
         try await checkCodexAttachments()
         print("PASS: actual connection resume, cross-session dispatch, receipt recovery, stop evidence and mutation/read separation")
     }
@@ -931,6 +932,31 @@ struct ConnectionChecks {
         precondition(client.attachments[session.id] == nil, "Staged attachments clear once the message is queued")
         client.disconnect()
         print("PASS: DeepSeek attachments reach the bridge with bytes")
+    }
+
+    @MainActor
+    static func checkQoderAttachments() async throws {
+        for provider in [SessionKind.qoder, .qoderintl] {
+            let fixture = TransportFixture()
+            let client = NativeAgentConnection(host: SSHHost(name: "Qoder", destination: "fixture"), transport: fixture.request)
+            let session = try await client.create(provider: provider, cwd: "/fixture", model: "qoder-pro",
+                                                  permissionMode: "default")
+            let bytes = Data([0x89, 0x50, 0x4E, 0x47])
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("perch-qoder-check-\(UUID().uuidString.prefix(8)).png")
+            try bytes.write(to: file)
+            defer { try? FileManager.default.removeItem(at: file) }
+            client.attachments[session.id] = [file]
+            client.send()
+            await settle { !client.sending && fixture.promptAttachments.count == 1 }
+            let sent = fixture.promptAttachments.values.first
+            precondition(sent?.count == 1 && sent?[0]["name"] == file.lastPathComponent
+                         && sent?[0]["mediaType"] == "image/png"
+                         && sent?[0]["data"] == bytes.base64EncodedString(),
+                         "Qoder attachments must reach the bridge with names, media types and bytes")
+            precondition(client.attachments[session.id] == nil, "Staged attachments clear once the message is queued")
+            client.disconnect()
+        }
+        print("PASS: Qoder attachments reach the bridge with bytes in both regions")
     }
 
     @MainActor
