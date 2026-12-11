@@ -3667,4 +3667,130 @@ class ExpiredInteractionTests(unittest.TestCase):
             self.assertEqual(len(broker.SESSIONS['expired-restart'].state['messages']),1)
 
 
+class NextTurnQueueTests(unittest.TestCase):
+    """A message sent while a turn runs waits in the bridge's own queue, not in a client:
+    it is persisted, delivered in order when the turn settles, and visible to every client
+    reading the session. Its requestId keeps it from being queued twice. A stop parks the
+    queue — the text is kept, nothing is sent, and nothing resumes on its own."""
+    def setUp(self):
+        root=tempfile.TemporaryDirectory(); self.addCleanup(root.cleanup)
+        self.root=pathlib.Path(root.name)
+        root_patch=patch.object(broker,'ROOT',self.root); root_patch.start(); self.addCleanup(root_patch.stop)
+        guard=patch.object(broker.subprocess,'Popen',side_effect=AssertionError('queue tests must not launch a real process'))
+        guard.start(); self.addCleanup(guard.stop)
+        # Most tests drive drain_queue() themselves; the background delivery test stops
+        # this guard and lets the real drain thread run.
+        self.thread_guard=patch.object(broker.threading,'Thread'); self.thread_guard.start(); self.addCleanup(self.thread_guard.stop)
+        self.sent=[]
+    def session(self, identity='queued'):
+        s=broker.Session({'id':identity,'provider':'claude','cwd':str(self.root),'title':'T','model':'','busy':False,
+                          'archived':False,'updated':0,'revision':0,'completed':0,'messages':[],'interactions':[],'error':None})
+        s.send=lambda value: self.sent.append(value)
+        s.process=type('Process',(),{'poll':lambda self:None})()
+        return s
+    def queued(self, s):
+        return [e['id'] for e in s.queue_view()]
+    def test_a_message_sent_while_busy_waits_in_the_bridge_queue(self):
+        s=self.session(); s.state['busy']=True
+        receipt=s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        self.assertEqual(receipt['status'],'queued'); self.assertEqual(receipt['mode'],'queue')
+        self.assertEqual(self.sent,[])                      # nothing reached the runtime
+        self.assertEqual(self.queued(s),['q-1'])
+        self.assertEqual(s.summary()['queued'],1); self.assertFalse(s.summary()['queuePaused'])
+        # The queue is the bridge's, not the client's: it is on disk already.
+        self.assertEqual([e['id'] for e in json.loads(s.path.read_text())['queue']],['q-1'])
+    def test_without_the_queue_flag_a_busy_prompt_is_still_refused(self):
+        s=self.session(); s.state['busy']=True
+        with self.assertRaises(ValueError): s.prompt({'text':'第一条','requestId':'q-1'})
+        self.assertEqual(s.queue_entries(),[])
+    def test_the_same_request_id_is_never_queued_twice(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        again=s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        self.assertEqual(again['status'],'queued')
+        self.assertEqual(self.queued(s),['q-1'])
+        with self.assertRaises(ValueError): s.prompt({'text':'另一条','requestId':'q-1','queue':True})
+    def test_the_queue_goes_out_in_order_when_the_turn_settles(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        s.prompt({'text':'第二条','requestId':'q-2','queue':True})
+        s.state['busy']=False; s.touch(True)                 # the running turn ends
+        self.assertTrue(s.drain_queue())
+        self.assertEqual([m['message'] for m in self.sent],['第一条'])
+        self.assertTrue(s.state['busy'])
+        self.assertEqual(self.queued(s),['q-2'])
+        self.assertEqual(s.state['requests']['q-1']['status'],'submitted')
+        s.state['busy']=False; s.touch(True)
+        self.assertTrue(s.drain_queue())
+        self.assertEqual([m['message'] for m in self.sent],['第一条','第二条'])
+        self.assertEqual(s.queue_entries(),[])
+    def test_a_second_client_reads_the_same_queue(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        snapshot=s.snapshot()
+        self.assertEqual([e['id'] for e in snapshot['queue']],['q-1'])
+        self.assertEqual(snapshot['queue'][0]['text'],'第一条')
+        self.assertFalse(snapshot['queuePaused'])
+        self.assertEqual(s.summary()['queued'],1)
+    def test_the_queue_view_never_carries_stored_attachment_paths(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'看图','requestId':'q-1','queue':True,
+                  'attachments':[{'name':'a.txt','mediaType':'text/plain','data':base64.b64encode(b'hi').decode()}]})
+        self.assertNotIn('attachments',json.dumps(s.queue_view()))
+        self.assertNotIn('attachments',json.dumps(s.snapshot()['queue']))
+        self.assertIn('a.txt',json.dumps(s.state['queue']))
+    def test_stopping_parks_the_queue_and_nothing_is_sent(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        s.pause_queue('已停止，排队消息未发送')
+        self.assertTrue(s.state['queuePaused'])
+        self.assertEqual(s.queue_view()[0]['state'],'parked')
+        self.assertEqual(s.state['requests']['q-1']['status'],'parked')
+        s.state['busy']=False; s.state['stopRequested']=False; s.touch(True)
+        self.assertFalse(s.drain_queue())                    # parked: nothing goes out on its own
+        self.assertEqual(self.sent,[])
+        s.resume_queue()
+        self.assertTrue(s.drain_queue())
+        self.assertEqual([m['message'] for m in self.sent],['第一条'])
+    def test_a_waiting_message_can_be_dropped(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        s.cancel_queued('q-1')
+        self.assertEqual(s.queue_entries(),[])
+        self.assertEqual(s.state['requests']['q-1']['status'],'cancelled')
+        with self.assertRaises(ValueError): s.cancel_queued('q-1')
+    def test_a_queued_message_that_cannot_start_stays_parked(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        s.prompt({'text':'第二条','requestId':'q-2','queue':True})
+        def refuse(value): raise ValueError('远端进程已退出')
+        s.send=refuse
+        s.state['busy']=False; s.touch(True)
+        self.assertFalse(s.drain_queue())                    # a failure is not retried in a loop
+        self.assertTrue(s.state['queuePaused'])
+        self.assertEqual([e['state'] for e in s.queue_view()],['parked','parked'])
+        self.assertEqual(s.state['requests']['q-1']['status'],'parked')
+        self.assertIn('远端进程已退出',s.state['requests']['q-1']['error'])
+    def test_the_queue_survives_a_bridge_restart(self):
+        s=self.session('restarted'); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        with patch.object(broker,'SESSIONS',{}):
+            broker.load()
+            restored=broker.SESSIONS['restarted']
+            self.assertEqual([e['id'] for e in restored.queue_view()],['q-1'])
+            self.assertEqual(restored.state['requests']['q-1']['status'],'queued')
+            restored.send=lambda value: self.sent.append(value)
+            restored.process=type('Process',(),{'poll':lambda self:None})()
+            self.assertTrue(restored.drain_queue())
+        self.assertEqual([m['message'] for m in self.sent],['第一条'])
+    def test_the_queue_keeps_draining_without_a_client(self):
+        self.thread_guard.stop()                             # let the real drain thread run
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        s.state['busy']=False; s.touch(True)                 # the client is gone; the turn ends
+        deadline=time.time()+5
+        while time.time()<deadline and not self.sent: time.sleep(0.05)
+        self.assertEqual([m['message'] for m in self.sent],['第一条'])
+
+
 if __name__=='__main__': unittest.main()
