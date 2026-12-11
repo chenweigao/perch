@@ -9,8 +9,8 @@ func checkSlashCommands() throws {
       "subcommands":[{"name":"soft","description":"Summarize locally with the active model"},
                      {"name":"remote","description":"Summarize via the remote endpoint"},
                      {"name":"snapcompact","description":"Snapshot then compact"}],
-      "source":"builtin"},
-     {"name":"model","aliases":["models"],"description":"Show current model selection","source":"builtin"},
+      "source":"builtin","runnable":true},
+     {"name":"model","aliases":["models"],"description":"Show current model selection","source":"builtin","runnable":false},
      {"name":"context","description":"Show context usage","source":"builtin"},
      {"name":"commit-commands:commit","description":"Write a commit","source":"plugin"}]
     """.utf8))
@@ -19,6 +19,15 @@ func checkSlashCommands() throws {
     precondition(commands[0].children.map(\.name) == ["soft", "remote", "snapcompact"])
     precondition(commands[1].aliases == ["models"])
     precondition(commands[2].children.isEmpty)
+    // The bridge marks what it can actually start; a runtime may announce more.
+    // A bridge that does not say leaves the flag nil, which reads as runnable.
+    precondition(commands[0].runnable == true && commands[1].runnable == false)
+    precondition(commands[2].runnable == nil && commands[2].isRunnable)
+    precondition(commands.runnable.map(\.name) == ["compact", "context", "commit-commands:commit"])
+    // ACP sessions run their advertised commands inside session/prompt; the other
+    // runtimes need the bridge's command route, which only knows /compact.
+    precondition([SessionKind.kimi, .dsh, .agy].allSatisfy { $0.runsCommandsInPrompt })
+    precondition(![SessionKind.omp, .codex, .claude, .qoder, .qoderintl, .terminal].contains { $0.runsCommandsInPrompt })
 
     // The palette opens only for a draft that is entirely one command.
     precondition(SlashCommands.completion(for: "", in: commands) == nil)

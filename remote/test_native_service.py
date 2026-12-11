@@ -447,6 +447,9 @@ class ProtocolTests(unittest.TestCase):
         listed=s.snapshot()['commands']
         self.assertEqual([c['name'] for c in listed],['compact','model'])
         self.assertEqual(listed[0]['subcommands'][0]['name'],'soft')
+        # Only /compact has an RPC here, so the rest of what the runtime announces
+        # is listed as not runnable instead of failing after the user picks it.
+        self.assertEqual([c['runnable'] for c in listed],[True,False])
         # The runtime re-sends the whole list as each extension mounts, so an
         # unchanged list must not bump the revision the Mac polls on.
         before=s.state['revision']
@@ -1139,6 +1142,7 @@ class CodexHandlerContractTests(unittest.TestCase):
             self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{'turn':{'id':turn,'status':'failed','error':{'message':fail}}}})
     def test_codex_session_advertises_compact(self):
         self.assertEqual([c['name'] for c in self.s.snapshot()['commands']],['compact'])
+        self.assertEqual([c['runnable'] for c in self.s.snapshot()['commands']],[True])
     def test_codex_compact_reports_async_result(self):
         self.assertEqual(self.request('/sessions/native-thread/command',{'name':'compact','arguments':'soft'})[0],400)
         self.assertEqual(self.request('/sessions/native-thread/command',{'name':'compact'})[0],200)
@@ -3335,7 +3339,7 @@ class KimiAcpProtocolTests(unittest.TestCase):
         s.event({'type':'acp_notification','method':'session/update','params':{'sessionId':'session_4','update':{'sessionUpdate':'session_info_update','title':'自动标题'}}})
         s.event({'type':'acp_notification','method':'session/update','params':{'sessionId':'session_4','update':{'sessionUpdate':'current_mode_update','currentModeId':'plan'}}})
         snap = s.snapshot()
-        self.assertEqual(snap['commands'], [{'name':'compact','description':'Compact'}])
+        self.assertEqual(snap['commands'], [{'name':'compact','description':'Compact','runnable':True}])
         self.assertEqual(snap['title'], '自动标题')
         self.assertEqual(snap['permission']['selected'], 'plan')
 
@@ -3791,6 +3795,52 @@ class NextTurnQueueTests(unittest.TestCase):
         deadline=time.time()+5
         while time.time()<deadline and not self.sent: time.sleep(0.05)
         self.assertEqual([m['message'] for m in self.sent],['第一条'])
+
+
+class CommandPassthroughTests(unittest.TestCase):
+    """Which advertised commands Perch can run, and what it says when it cannot."""
+    def setUp(self):
+        broker.TOKEN='test-token'; broker.SESSIONS.clear()
+    def tearDown(self):
+        broker.SESSIONS.clear()
+    def request(self,path,body=None):
+        handler=object.__new__(broker.Handler); raw=json.dumps(body or {}).encode()
+        handler.path=path; handler.headers={'Authorization':'Bearer test-token','Content-Length':str(len(raw))}
+        handler.rfile=io.BytesIO(raw); result=[]
+        handler.respond=lambda code,payload:result.append((code,payload))
+        handler.handle_request(body is not None)
+        return result[0]
+    def acp_session(self, provider='dsh'):
+        s=broker.Session({'id':'acp-commands','provider':provider,'cwd':folder.name,'title':'新对话',
+                          'model':'','thinking':None,'permissionMode':broker.PERMISSION_DEFAULTS[provider],
+                          'busy':False,'archived':False,'updated':0,'revision':0,'completed':0,
+                          'messages':[],'interactions':[],'error':None})
+        s.send=lambda value: None
+        s.process=type('Process',(),{'poll':lambda self:None})()
+        s.state['resume']='session_1'            # session/update is matched on the session id
+        broker.SESSIONS['acp-commands']=s
+        return s
+    def announce(self, s, commands):
+        s.event({'type':'acp_notification','method':'session/update','params':{'sessionId':'session_1','update':{
+            'sessionUpdate':'available_commands_update','availableCommands':commands}}})
+    def test_acp_commands_are_runnable_and_keep_their_input_hint(self):
+        s=self.acp_session()
+        self.announce(s,[{'name':'web','description':'Search the web','input':{'hint':'query to search for'}},
+                         {'name':'test','description':'Run tests'}])
+        # ACP runs advertised commands inside session/prompt, so everything the
+        # agent announces is runnable, and the hint says what the command expects.
+        self.assertEqual(s.snapshot()['commands'],[
+            {'name':'web','description':'Search the web','input':{'hint':'query to search for'},'runnable':True},
+            {'name':'test','description':'Run tests','runnable':True}])
+    def test_acp_command_route_points_at_the_prompt_path(self):
+        s=self.acp_session()
+        self.announce(s,[{'name':'web','description':'Search the web'}])
+        code,payload=self.request('/sessions/acp-commands/command',{'name':'web'})
+        self.assertEqual(code,400)
+        self.assertIn('/web',payload['error'])
+        # Nothing was started: the command rides the prompt the client sends.
+        self.assertIsNone(s.state.get('commandResult'))
+        self.assertIsNone(s.command_id)
 
 
 if __name__=='__main__': unittest.main()

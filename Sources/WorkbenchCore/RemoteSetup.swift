@@ -68,20 +68,22 @@ public enum RemoteSetup {
 
     /// The bridge protocol this build speaks. It must match SERVICE_VERSION in
     /// remote/native-agent-service.py; scripts/check-version.py enforces that.
-    public static let bridgeServiceVersion = 18
+    public static let bridgeServiceVersion = 19
 
     /// Whether a bridge still serving an older protocol keeps every request this
     /// build may send meaningful while its replacement waits for a safe window.
     /// v13 capped snapshot pages at 500 messages and v14 coalesces ACP chunks and
     /// adds Kimi ACP synchronization. v14 serves existing sessions compatibly while
     /// v15 waits to add agy, v15 while v16 waits to report silent ACP runtimes,
-    /// v16 while v17 waits to record requests that died with their runtime, and v17
-    /// while v18 waits to queue a message for the next turn on the bridge; earlier
+    /// v16 while v17 waits to record requests that died with their runtime, v17
+    /// while v18 waits to queue a message for the next turn on the bridge, and v18
+    /// while v19 waits to mark which advertised commands Perch can run; earlier
     /// gaps stay gated.
     public static func bridgeTransitionCompatible(serving: Int, expected: Int = bridgeServiceVersion) -> Bool {
         serving == expected || ((serving == 12 || serving == 13) && (expected == 13 || expected == 14))
             || (serving == 14 && expected == 15) || (serving == 15 && expected == 16)
             || (serving == 16 && expected == 17) || (serving == 17 && expected == 18)
+            || (serving == 18 && expected == 19)
     }
 
     public static func sshAliases(_ config: String) -> [String] {

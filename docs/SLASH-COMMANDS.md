@@ -34,9 +34,18 @@
 
 ## 原生 Agent
 
-命令列表仍以运行时上报为准。当前桥接支持 OMP 的无参数 `/compact`；其他命令的执行能力没有因补全面板而扩大。
+命令列表以运行时上报的 `available_commands_update` 为准（桥接协议 v19 起每条另带 `runnable`，标明 Perch 在这里能不能真的执行它）。面板只列 `runnable` 的命令；手动输入一条不能执行的命令会得到明确提示，草稿保留，不会把文字交给模型。
 
-OMP 18.1.16 的 `/goal` 仅有 TUI handler，没有 RPC/text handler，因此不在 RPC 可用命令列表中。手动输入 `/goal` 会保留草稿并提示使用终端或 Kimi；不会作为普通提示词交给模型。Qoder/dsh 未开放目标命令时同样如此。
+| 运行时 | 上报来源 | 执行方式 | 面板里能看到的 |
+| --- | --- | --- | --- |
+| dsh / kimi / agy（ACP） | Agent 的 `available_commands_update`（含 `input.hint`） | 随消息发送：客户端把 `/name 参数` 作为普通 prompt 发出，由 Agent 识别命令前缀 | 上报的全部命令 |
+| OMP | 运行时事件 | 桥接的 `command` 路由，只有无参数 `/compact` 有 RPC | 只有 `/compact` |
+| Codex | 无事件，桥接自行声明 | `thread/compact/start` | 只有 `/compact` |
+| Claude Code / Qoder | 所用 SDK 面没有命令枚举接口，不上报 | — | 无（面板为空） |
+
+ACP 的依据：[ACP v1 Slash Commands](https://agentclientprotocol.com/protocol/v1/slash-commands)——命令作为常规 prompt 请求的内容发送，Agent 识别命令前缀；因此对 ACP 会话，桥接的 `command` 路由只回「该 Agent 的命令随消息一起发送，请直接发送 /name」，不会另起一条命令。
+
+OMP 18.1.16 的 `/goal` 仅有 TUI handler，没有 RPC/text handler，因此不在 RPC 可用命令列表中。手动输入 `/goal` 会保留草稿并提示使用终端或 Kimi；不会作为普通提示词交给模型。Qoder/dsh 未开放目标命令时同样如此。`/compact` 目前不接受参数（桥接与客户端都明确拒绝）。
 
 ## 协议与验证边界
 

@@ -21,6 +21,11 @@ public enum SessionKind: String, Codable, Sendable {
         case .agy: return "Antigravity"
         }
     }
+    /// ACP agents run their advertised commands inside session/prompt: the client
+    /// includes the command text in a regular prompt (ACP v1 "Slash Commands"), so
+    /// a command draft is an ordinary message for them. The other runtimes need
+    /// the bridge's own command route, which only knows /compact.
+    public var runsCommandsInPrompt: Bool { self == .kimi || self == .dsh || self == .agy }
 }
 
 public struct SessionReference: Codable, Hashable, Identifiable, Sendable {

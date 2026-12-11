@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 18
+SERVICE_VERSION = 19
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -141,6 +141,24 @@ def permission_capability(state):
     return {'selected':state['permissionMode'],
             'options':[] if provider in ('dsh', 'agy') else list(PERMISSION_MODES[provider]),
             'scope':PERMISSION_SCOPES[provider]}
+
+def command_catalog(provider, commands):
+    """What a runtime announced, marked with whether Perch can run each command.
+
+    ACP agents run their advertised commands inside session/prompt — the client
+    includes the command text in a regular prompt (ACP v1 "Slash Commands"), so
+    everything they announce is runnable. OMP and Codex expose no command verb
+    over the wire; only /compact has its own RPC, so the rest of what they
+    announce is listed as not runnable instead of failing after the user picks
+    it from the palette.
+    """
+    listed = []
+    for command in commands:
+        if not isinstance(command, dict) or not command.get('name'): continue
+        entry = {k: v for k, v in command.items() if k != 'runnable'}
+        entry['runnable'] = provider in ACP_PROVIDERS or command['name'] == 'compact'
+        listed.append(entry)
+    return listed
 
 def model_catalog():
     global MODELS
@@ -1857,8 +1875,12 @@ class ACPSessionAdapter:
             s['title'] = update['title'].strip()
             return True
         if kind == 'available_commands_update':
-            commands = [{'name':c['name'],'description':c.get('description','')}
-                        for c in (update.get('availableCommands') or []) if isinstance(c, dict) and c.get('name')]
+            # The input hint is part of the announcement: without it the palette
+            # cannot say what a command expects after its name.
+            commands = command_catalog(s['provider'], [
+                {'name':c['name'],'description':c.get('description',''),
+                 **({'input':c['input']} if isinstance(c.get('input'),dict) else {})}
+                for c in (update.get('availableCommands') or []) if isinstance(c, dict) and c.get('name')])
             if commands == s.get('commands'): return False
             s['commands'] = commands
             return True
@@ -2258,7 +2280,7 @@ class Session:
         if provider == 'codex' and not state.get('commands'):
             # Codex has no available_commands event; the bridge runs /compact
             # itself, so the session declares it for the composer palette.
-            state['commands']=[{'name':'compact','description':'压缩上下文，腾出模型上下文窗口'}]
+            state['commands']=command_catalog('codex',[{'name':'compact','description':'压缩上下文，腾出模型上下文窗口'}])
     def reset_history_index(self):
         # Epoch changes when history is replaced or the bridge restarts. Never
         # apply positions from a different history, even if revisions coincide.
@@ -2823,7 +2845,7 @@ class Session:
             # The runtime is the only authority on which commands this session has,
             # and it re-sends the whole list as extensions mount, so an unchanged
             # list must not bump the revision the Mac polls on.
-            commands=[c for c in (e.get('commands') or []) if c.get('name')]
+            commands=command_catalog('omp',[c for c in (e.get('commands') or []) if c.get('name')])
             if commands == s.get('commands'): return
             s['commands']=commands
         elif provider in ('qoder','qoderintl','claude') and t == 'interaction':
@@ -3313,9 +3335,14 @@ class Handler(BaseHTTPRequestHandler):
                                     s.send({'id':'state','type':'get_state'})
                                 s.state['thinking']=level; s.touch(True)
                         elif action=='command':
+                            name=body.get('name','')
+                            if s.state['provider'] in ACP_PROVIDERS:
+                                # ACP runs advertised commands inside session/prompt, so
+                                # a client sends them as a message; there is no separate
+                                # command to start here, and starting one would double-send.
+                                raise ValueError('该 Agent 的命令随消息一起发送，请直接发送 /'+(name or '?'))
                             if s.state['provider'] not in ('omp','codex'): raise ValueError('当前 Agent 不支持命令')
                             if s.state['busy']: raise ValueError('请先停止或完成当前任务')
-                            name=body.get('name','')
                             # The omp runtime has no generic command verb: probing
                             # execute_command/run_command/slash_command all returned
                             # "Unknown command". Only compact has its own RPC.

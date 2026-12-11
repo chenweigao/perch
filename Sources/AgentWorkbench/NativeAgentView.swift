@@ -243,7 +243,7 @@ private struct NativeComposerView: View {
     private var supportsAttachments: Bool { [.kimi, .claude, .codex, .agy].contains(s.provider) }
     var body: some View {
         VStack(spacing: 8) {
-            if let completion = palette.completion(for: connection.drafts[s.id] ?? "", in: s.commands) {
+            if let completion = palette.completion(for: connection.drafts[s.id] ?? "", in: s.commands?.runnable) {
                 CommandPalette(completion: completion, selection: palette.selection) { command in
                     apply(command, completion, to: s.id)
                 }
@@ -351,14 +351,14 @@ private struct NativeComposerView: View {
         switch defaultMode(s) {
         case .steer: return L("补充要求或调整方向…")
         case .nextTurn: return L("回车排到下一轮发送…")
-        case .now: return (s.commands ?? []).isEmpty ? L("继续此任务…") : L("Continue this task, or type / for commands…")
+        case .now: return (s.commands?.runnable ?? []).isEmpty ? L("继续此任务…") : L("Continue this task, or type / for commands…")
         }
     }
     /// The palette claims navigation keys only while it is showing suggestions;
     /// otherwise every key falls through to normal editing and Return still sends.
     private func handle(_ key: ComposerKey, for s: NativeAgentSnapshot) -> Bool {
         let draft = connection.drafts[s.id] ?? ""
-        if let completion = palette.completion(for: draft, in: s.commands) {
+        if let completion = palette.completion(for: draft, in: s.commands?.runnable) {
             switch key {
             case .up: palette.move(-1, count: completion.matches.count); return true
             case .down: palette.move(1, count: completion.matches.count); return true
