@@ -49,8 +49,8 @@ struct NewTaskView: View {
     private var modelCatalogID: String {
         availableModels.map { "\($0.provider):\($0.id):\($0.thinking.map(\.rawValue).joined(separator: ","))" }.joined(separator: "|")
     }
-    private var supportsAttachments: Bool { [.kimi, .claude, .codex, .agy, .omp].contains(provider) }
-    private var inlineAttachments: Bool { [.kimi, .claude, .codex, .agy, .omp].contains(provider) }
+    private var supportsAttachments: Bool { [.kimi, .claude, .codex, .agy, .omp, .dsh].contains(provider) }
+    private var inlineAttachments: Bool { [.kimi, .claude, .codex, .agy, .omp, .dsh].contains(provider) }
     private var inlineAttachmentBlocker: String? {
         guard inlineAttachments else { return nil }
         if attachments.count > InlineAttachments.maximumCount { return L("附件一次最多 5 个") }

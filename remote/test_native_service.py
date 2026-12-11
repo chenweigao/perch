@@ -645,7 +645,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn('[附件: notes.txt]',s.state['messages'][0]['content'][0]['text'])
         self.assertEqual(s.state['title'],'[附件: notes.txt]')
     def test_attachments_rejected_for_other_providers(self):
-        for provider in ('qoder','dsh'):
+        for provider in ('qoder',):
             s=self.session(provider)
             s.process=type('Process',(),{'poll':lambda self:None})()
             with self.assertRaises(ValueError):
@@ -1742,6 +1742,44 @@ class DshHandlerContractTests(unittest.TestCase):
         self.assertNotIn('agent',claude[0])
         # Tagging builds new dicts; the cached CLI output stays as omp emitted it.
         self.assertNotIn('agent',broker.MODELS[0])
+    def dsh_prompt_frame(self):
+        return [f for f in self.sent if f.get('method')=='session/prompt'][-1]
+    def test_image_rides_the_prompt_when_the_handshake_offers_it(self):
+        self.s.event({'type':'acp_response','kind':'initialize','error':None,
+                      'result':{'protocolVersion':1,'agentCapabilities':{'promptCapabilities':{'image':True}}}})
+        self.assertIs(self.s.state['acpPromptImage'],True)
+        png=base64.b64encode(b'\x89PNG\r\n').decode('ascii')
+        self.s.prompt({'requestId':'dsh-attachment','text':'描述这张图','attachments':[
+            {'name':'shot.png','mediaType':'image/png','data':png},
+            {'name':'notes.txt','mediaType':'text/plain','data':base64.b64encode(b'hello').decode('ascii')}]})
+        blocks=self.dsh_prompt_frame()['params']['prompt']
+        self.assertEqual(len(blocks),2)
+        self.assertIn('notes.txt',blocks[0]['text'])
+        self.assertEqual(blocks[1],{'type':'image','mimeType':'image/png','data':png})
+        history=json.dumps(self.s.state['messages'][0]['content'],ensure_ascii=False)
+        self.assertIn('[图片: shot.png]',history)
+        self.assertIn('[附件: notes.txt]',history)
+    def test_image_degrades_to_a_path_note_without_the_capability(self):
+        png=base64.b64encode(b'\x89PNG\r\n').decode('ascii')
+        for label,result in (('absent',{'protocolVersion':1}),
+                             ('refused',{'protocolVersion':1,'agentCapabilities':{'promptCapabilities':{'image':False}}}),
+                             ('not-a-bool',{'protocolVersion':1,'agentCapabilities':{'promptCapabilities':{'image':'yes'}}})):
+            with self.subTest(capability=label):
+                # Each capability answer is a fresh handshake on a session that has
+                # not sent anything yet, so the turn state is reset between them.
+                self.s.state.update(busy=False,messages=[],requests={},error=None)
+                self.s.message_indices={}; self.s.prompt_indices=[]
+                self.s.acp_adapter.pending_prompt=None; self.sent.clear()
+                self.s.event({'type':'acp_response','kind':'initialize','result':result,'error':None})
+                self.assertIsNot(self.s.state['acpPromptImage'],True)
+                self.s.prompt({'requestId':'dsh-'+label,'text':'描述这张图','attachments':[
+                    {'name':'shot.png','mediaType':'image/png','data':png}]})
+                blocks=self.dsh_prompt_frame()['params']['prompt']
+                # A runtime that never offered image input gets the file it can read
+                # instead of a block it would reject.
+                self.assertEqual([b['type'] for b in blocks],['text'])
+                self.assertIn('shot.png',blocks[0]['text'])
+                self.assertIn('Read tool',blocks[0]['text'])
 
 class HandlerContractTests(unittest.TestCase):
     def setUp(self):

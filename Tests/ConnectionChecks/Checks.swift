@@ -619,6 +619,7 @@ struct ConnectionChecks {
         try await checkClaudePermission()
         try await checkClaudeAttachments()
         try await checkOmpAttachments()
+        try await checkDshAttachments()
         try await checkCodexAttachments()
         print("PASS: actual connection resume, cross-session dispatch, receipt recovery, stop evidence and mutation/read separation")
     }
@@ -907,6 +908,29 @@ struct ConnectionChecks {
         precondition(client.attachments[session.id] == nil, "Staged attachments clear once the message is queued")
         client.disconnect()
         print("PASS: OMP attachments reach the bridge with bytes")
+    }
+
+    @MainActor
+    static func checkDshAttachments() async throws {
+        let fixture = TransportFixture()
+        let client = NativeAgentConnection(host: SSHHost(name: "DeepSeek", destination: "fixture"), transport: fixture.request)
+        let session = try await client.create(provider: .dsh, cwd: "/fixture", model: "deepseek-v4-flash",
+                                              permissionMode: PermissionCatalog.runtimeManaged)
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("perch-dsh-check-\(UUID().uuidString.prefix(8)).png")
+        try bytes.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        client.attachments[session.id] = [file]
+        client.send()
+        await settle { !client.sending && fixture.promptAttachments.count == 1 }
+        let sent = fixture.promptAttachments.values.first
+        precondition(sent?.count == 1 && sent?[0]["name"] == file.lastPathComponent
+                     && sent?[0]["mediaType"] == "image/png"
+                     && sent?[0]["data"] == bytes.base64EncodedString(),
+                     "DeepSeek attachments must reach the bridge with names, media types and bytes")
+        precondition(client.attachments[session.id] == nil, "Staged attachments clear once the message is queued")
+        client.disconnect()
+        print("PASS: DeepSeek attachments reach the bridge with bytes")
     }
 
     @MainActor
