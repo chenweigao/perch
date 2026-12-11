@@ -60,6 +60,9 @@ public sealed record ConnectionConfig(
 ///   * a selection generation token: a snapshot for a previously selected session
 ///     cannot overwrite the newly selected one;
 ///   * transcript merges by index, so repeated polls never re-append the growing reply;
+///   * an older page extends the held window backwards only when it joins it exactly;
+///     a page that does not — or that the bridge refuses because history was replaced —
+///     ends in a clean first-page re-read, never in a partial append;
 ///   * cancel (abort the live turn) and disconnect (release only this client) are
 ///     separate operations with separate effects;
 ///   * a pending approval or question is answered only by an explicit decision the
@@ -75,6 +78,7 @@ public sealed class SessionController
 
     private long _connectionGeneration;
     private long _selectionGeneration;
+    private bool _loadingOlder;
 
     public SessionController(BridgeClient client, ISessionObserver? observer = null)
     {
@@ -196,14 +200,28 @@ public sealed class SessionController
 
             var snapshot = response.Snapshot!;
             if (snapshot.Id != id) return false;
-            Snapshot = snapshot;
 
             if (Transcript is null || Transcript.SessionId != id)
             {
+                Snapshot = snapshot;
                 Transcript = Transcript.FromFull(snapshot);
                 return true;
             }
-            if (Transcript.TryApplyDelta(snapshot, out var needsFullRead)) return true;
+            if (Transcript.TryApplyDelta(snapshot, out var needsFullRead, out var windowMoved))
+            {
+                Snapshot = snapshot;
+                return true;
+            }
+            if (windowMoved)
+            {
+                // An older page widened the window while this delta was in flight, so the
+                // delta describes the narrower window we no longer index from. Keep the
+                // page and the revision we hold: the next read asks for the widened
+                // window and reconciles everything since. Re-reading the first page here
+                // would throw the older page away.
+                return false;
+            }
+            Snapshot = snapshot;
             if (!needsFullRead)
             {
                 Transcript = Transcript.FromFull(snapshot);
@@ -212,15 +230,110 @@ public sealed class SessionController
         }
         // The window moved or the epoch changed while the delta was in flight: re-read
         // the first page and replace, so no position is duplicated or dropped.
+        return await RereadFirstPageAsync(id, connectionToken, selectionToken, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// Replaces the held window with a fresh first page. Used whenever the positions this
+    /// client holds can no longer be trusted (a replaced epoch, a refused older page):
+    /// the transcript is replaced wholesale, never appended to. The caller publishes the
+    /// change, so a poll that re-reads reports it once.
+    private async Task<bool> RereadFirstPageAsync(string id, long connectionToken, long selectionToken,
+        CancellationToken cancellationToken)
+    {
         var full = await _client.SnapshotAsync(id, SnapshotQuery.FirstPage(), cancellationToken).ConfigureAwait(false);
         lock (_stateGate)
         {
             if (connectionToken != _connectionGeneration || selectionToken != _selectionGeneration || id != SelectedId)
                 return false;
-            if (full.Unchanged || full.Snapshot is null) return false;
+            if (full.Unchanged || full.Snapshot is null || full.Snapshot.Id != id) return false;
             Snapshot = full.Snapshot;
             Transcript = Transcript.FromFull(full.Snapshot);
             return true;
+        }
+    }
+
+    /// Reads one page of older messages and prepends it to the held window.
+    ///
+    /// Returns true when the transcript now starts earlier. Nothing is appended blindly:
+    /// the page must belong to this session, this epoch and end exactly where the held
+    /// window starts, and a page that does not (or a `before` read the bridge refuses
+    /// because history was replaced) ends in a clean first-page re-read. Only one page is
+    /// read at a time, and a page that arrives after the selection or the connection
+    /// changed is discarded.
+    public async Task<bool> LoadOlderAsync(CancellationToken cancellationToken)
+    {
+        if (!IsOnline) throw new PerchException("尚未连接到桥接服务。");
+        var id = SelectedId ?? throw new PerchException("请先选择一个会话。");
+
+        long connectionToken, selectionToken;
+        int start;
+        string epoch;
+        lock (_stateGate)
+        {
+            var transcript = Transcript;
+            if (transcript is null || transcript.SessionId != id)
+                throw new PerchException("请先同步会话，再读取更早的记录。");
+            if (!transcript.HasOlder) return false;
+            if (transcript.Epoch is null)
+                throw new PerchException("当前会话没有可用的历史窗口，请同步会话后重试。");
+            if (_loadingOlder) return false;
+            _loadingOlder = true;
+            connectionToken = _connectionGeneration;
+            selectionToken = _selectionGeneration;
+            start = transcript.Start;
+            epoch = transcript.Epoch;
+        }
+
+        try
+        {
+            // A clean re-read replaces the window, so it publishes the change itself: the
+            // poll loop does not run for this call.
+            async Task<bool> RereadAsync()
+            {
+                var reread = await RereadFirstPageAsync(id, connectionToken, selectionToken, cancellationToken)
+                    .ConfigureAwait(false);
+                if (reread) _observer.OnTranscriptChanged();
+                return reread;
+            }
+
+            SnapshotResponse response;
+            try
+            {
+                response = await _client.SnapshotAsync(id, SnapshotQuery.OlderPage(start, epoch), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (BridgeException ex) when (ex is not UnauthorizedException && ex.StatusCode is int status &&
+                                              status >= 400 && status < 500)
+            {
+                // The bridge refused the cursor — history was replaced under this epoch.
+                // Re-read the first page instead of splicing positions that no longer
+                // exist; a transport failure or a rejected token is not this case and
+                // surfaces to the caller.
+                return await RereadAsync().ConfigureAwait(false);
+            }
+
+            bool prepended;
+            lock (_stateGate)
+            {
+                if (connectionToken != _connectionGeneration || selectionToken != _selectionGeneration ||
+                    id != SelectedId || Transcript is null || Transcript.SessionId != id)
+                    return false;
+                if (response.Unchanged || response.Snapshot is null) return false;
+                prepended = Transcript.TryPrependOlder(response.Snapshot);
+            }
+
+            if (prepended)
+            {
+                _observer.OnTranscriptChanged();
+                return true;
+            }
+            // The page does not join the window now held (a poll replaced it, or the
+            // epoch moved between the two reads): re-read cleanly rather than append.
+            return await RereadAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_stateGate) _loadingOlder = false;
         }
     }
 

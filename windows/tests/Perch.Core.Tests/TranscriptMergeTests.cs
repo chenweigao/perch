@@ -170,6 +170,146 @@ public class TranscriptMergeTests
         Assert.Null(result);
     }
 
+    [Fact]
+    public void AnOlderPageExtendsTheWindowBackwardsWithoutDuplicating()
+    {
+        var transcript = Transcript.FromFull(Read("session-snapshot-long-paged.json"));
+        Assert.Equal(110, transcript.Start);
+        Assert.Equal(50, transcript.Messages.Count);
+        Assert.True(transcript.HasOlder);
+        var revision = transcript.Revision;
+
+        Assert.True(transcript.TryPrependOlder(Read("session-snapshot-long-older.json")));
+
+        Assert.Equal(10, transcript.Start);
+        // The page only extends history backwards: the newest message is still last, the
+        // total and the revision stay as held, and the next delta reconciles the rest.
+        Assert.Equal(150, transcript.Messages.Count);
+        Assert.Equal("req-long-5", transcript.Messages[0].Id);
+        Assert.Equal("codex:long-79", transcript.Messages[^1].Id);
+        Assert.Equal(160, transcript.Total);
+        Assert.Equal(revision, transcript.Revision);
+        Assert.True(transcript.HasOlder);
+        // Nothing was appended twice.
+        Assert.Equal(transcript.Messages.Count, transcript.Messages.Select(m => m.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public void ASecondOlderPageReachesTheStartOfHistory()
+    {
+        var transcript = Transcript.FromFull(Read("session-snapshot-long-paged.json"));
+        Assert.True(transcript.TryPrependOlder(Read("session-snapshot-long-older.json")));
+        Assert.True(transcript.TryPrependOlder(Read("session-snapshot-long-oldest.json")));
+
+        Assert.Equal(0, transcript.Start);
+        Assert.False(transcript.HasOlder);
+        Assert.Equal(160, transcript.Messages.Count);
+        Assert.Equal("req-long-0", transcript.Messages[0].Id);
+        Assert.Equal("codex:long-79", transcript.Messages[^1].Id);
+    }
+
+    [Fact]
+    public void AnOlderPageOfAnotherEpochIsRefused()
+    {
+        var transcript = Transcript.FromFull(Read("session-snapshot-long-paged.json"));
+        var page = Read("session-snapshot-long-older.json");
+        // History was replaced on the bridge: the page's positions belong to another
+        // epoch, so nothing may be joined onto this window.
+        var stale = page with { History = page.History! with { Epoch = "deadbeefdeadbeef" } };
+        Assert.False(transcript.TryPrependOlder(stale));
+        Assert.Equal(110, transcript.Start);
+        Assert.Equal(50, transcript.Messages.Count);
+    }
+
+    [Fact]
+    public void AnOlderPageForAnotherSessionIsRefused()
+    {
+        var transcript = Transcript.FromFull(Read("session-snapshot-long-paged.json"));
+        var other = Read("session-snapshot-long-older.json") with { Id = "ses-other" };
+        Assert.False(transcript.TryPrependOlder(other));
+        Assert.Equal(110, transcript.Start);
+        Assert.Equal(50, transcript.Messages.Count);
+    }
+
+    [Fact]
+    public void AnOlderPageThatDoesNotEndWhereTheWindowStartsIsRefused()
+    {
+        var transcript = Transcript.FromFull(Read("session-snapshot-long-paged.json"));
+        var page = Read("session-snapshot-long-older.json");
+        // Ending one position later would leave a hole between the page and the window.
+        var shifted = page with { History = page.History! with { End = 111 } };
+        Assert.False(transcript.TryPrependOlder(shifted));
+        Assert.Equal(110, transcript.Start);
+        Assert.Equal(50, transcript.Messages.Count);
+    }
+
+    [Fact]
+    public void AnOlderPageWhoseMessagesDoNotFillTheGapIsRefused()
+    {
+        var transcript = Transcript.FromFull(Read("session-snapshot-long-paged.json"));
+        var page = Read("session-snapshot-long-older.json");
+        var shortPage = page with { Messages = page.Messages!.Take(page.Messages!.Count - 1).ToList() };
+        Assert.False(transcript.TryPrependOlder(shortPage));
+        Assert.Equal(110, transcript.Start);
+        Assert.Equal(50, transcript.Messages.Count);
+    }
+
+    [Fact]
+    public void ADeltaIsNotAnOlderPage()
+    {
+        var transcript = Transcript.FromFull(Read("session-snapshot-long-paged.json"));
+        var page = Read("session-snapshot-long-older.json");
+        var asDelta = page with { History = page.History! with { Indices = new[] { 0 } } };
+        Assert.False(transcript.TryPrependOlder(asDelta));
+        Assert.Equal(110, transcript.Start);
+    }
+
+    [Fact]
+    public void ADeltaIssuedBeforeAnOlderPageIsDroppedWithoutLosingThePage()
+    {
+        var transcript = Transcript.FromFull(Read("session-snapshot-long-paged.json"));
+        Assert.True(transcript.TryPrependOlder(Read("session-snapshot-long-older.json")));
+        var newest = transcript.Messages[^1];
+
+        // The poll that was in flight was pinned to the narrower window (start 110) the
+        // client held before the page arrived. Merging it onto the widened window would
+        // splice at the wrong offset, and re-reading the first page would throw the page
+        // away — so it is dropped and the next read asks for the widened window.
+        var late = Read("session-snapshot-long-paged.json") with
+        {
+            History = new HistoryWindow(transcript.Epoch!, 110, 160, 160, new[] { 159 }, transcript.Revision),
+            Messages = new[] { newest },
+        };
+
+        Assert.False(transcript.TryApplyDelta(late, out var needsFullRead, out var windowMoved));
+        Assert.False(needsFullRead);
+        Assert.True(windowMoved);
+        Assert.Equal(10, transcript.Start);
+        Assert.Equal(150, transcript.Messages.Count);
+    }
+
+    [Fact]
+    public void ADeltaForTheWidenedWindowAppliesAndClearsThePendingWidening()
+    {
+        var transcript = Transcript.FromFull(Read("session-snapshot-long-paged.json"));
+        Assert.True(transcript.TryPrependOlder(Read("session-snapshot-long-older.json")));
+        var newest = transcript.Messages[^1];
+
+        // The next read is pinned to the widened window, so it merges in place.
+        var next = Read("session-snapshot-long-paged.json") with
+        {
+            History = new HistoryWindow(transcript.Epoch!, 10, 160, 160, new[] { 159 }, transcript.Revision),
+            Messages = new[] { newest },
+        };
+
+        Assert.True(transcript.TryApplyDelta(next, out var needsFullRead, out var windowMoved));
+        Assert.False(needsFullRead);
+        Assert.False(windowMoved);
+        Assert.False(transcript.WindowExpanded);
+        Assert.Equal(150, transcript.Messages.Count);
+        Assert.Equal(10, transcript.Start);
+    }
+
     private static BridgeMessage Msg(int index) =>
         new("m" + index, "assistant", new[] { new MessagePart("text", "t" + index, null, null, null, null, null, null, null) }, null, null);
 }

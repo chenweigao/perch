@@ -10,7 +10,11 @@ namespace Perch.Core.State;
 /// classic bugs this MVP must avoid — re-appending the growing reply each poll, and
 /// letting a late response for an old session overwrite the newly selected one.
 ///
-/// Port of NativeHistoryWindow.merge / NativeAgentSnapshot.applying in
+/// An older page (`before=`) extends the same window backwards: it carries the
+/// positions that end exactly where the held window starts, so joining it is a prepend
+/// and never a re-append.
+///
+/// Port of NativeHistoryWindow.merge / NativeAgentSnapshot.applying / .prepending in
 /// Sources/WorkbenchCore/NativeAgentProtocol.swift, against the real bridge fixtures.
 public sealed class Transcript
 {
@@ -22,6 +26,13 @@ public sealed class Transcript
     public long Revision { get; private set; }
     public string? SessionId { get; private set; }
     public bool HasOlder => Start > 0;
+
+    /// True while an older page has widened the window since the read this transcript
+    /// was built from. A delta issued before that widening names positions of the
+    /// narrower window, so it is dropped rather than merged — and dropping it must not
+    /// cost the older page: the next read asks for the widened window at the same base
+    /// revision.
+    public bool WindowExpanded { get; private set; }
 
     /// A full (paged) snapshot replaces the transcript wholesale.
     public static Transcript FromFull(BridgeSnapshot snapshot)
@@ -51,9 +62,18 @@ public sealed class Transcript
     /// the transcript untouched) when the delta does not belong to this history: a
     /// different session, a replaced epoch, or a base revision that is not exactly the
     /// one this transcript is at. The caller then re-reads the full page.
-    public bool TryApplyDelta(BridgeSnapshot snapshot, out bool needsFullRead)
+    public bool TryApplyDelta(BridgeSnapshot snapshot, out bool needsFullRead) =>
+        TryApplyDelta(snapshot, out needsFullRead, out _);
+
+    /// As above, and reports `windowMoved` when the delta was issued against a window
+    /// narrower than the one now held because an older page widened it in the meantime.
+    /// Such a delta covers only the suffix we already hold: the caller keeps the older
+    /// page and lets the next read ask for the widened window, instead of re-reading the
+    /// first page and losing it.
+    public bool TryApplyDelta(BridgeSnapshot snapshot, out bool needsFullRead, out bool windowMoved)
     {
         needsFullRead = false;
+        windowMoved = false;
         if (snapshot.Id != SessionId) return false;
         var window = snapshot.History;
         var indices = window?.Indices;
@@ -79,8 +99,15 @@ public sealed class Transcript
         }
         if (window.Start != Start)
         {
-            // The window moved (an older page expanded it) while this delta was in
-            // flight. Do not merge across mismatched starts; re-read.
+            // The window moved while this delta was in flight. When an older page is what
+            // moved it, the delta describes the narrower window we no longer index from
+            // `Start`: drop it and keep the page. Anything else is a base we cannot merge
+            // onto, so re-read.
+            if (WindowExpanded && window.Start > Start)
+            {
+                windowMoved = true;
+                return false;
+            }
             needsFullRead = true;
             return false;
         }
@@ -102,6 +129,35 @@ public sealed class Transcript
         Messages = merged;
         Total = window.Total;
         Revision = snapshot.Revision;
+        WindowExpanded = false;
+        return true;
+    }
+
+    /// Adds an older page of the same epoch that ends exactly where the held window
+    /// starts. The page only extends history backwards, so the revision and total stay
+    /// as held and the next delta reconciles whatever raced it.
+    ///
+    /// Returns false — leaving the transcript untouched — for anything that does not
+    /// join this window exactly: another session, a delta, a replaced epoch, a page that
+    /// ends anywhere but at `Start`, or a page whose message count is not the distance
+    /// between the two starts. The caller then re-reads the first page rather than
+    /// appending positions that may belong to another history.
+    public bool TryPrependOlder(BridgeSnapshot page)
+    {
+        var window = page.History;
+        if (page.Id != SessionId || window is null || Epoch is null) return false;
+        if (window.Indices is not null) return false;   // a delta, not a page
+        if (!string.Equals(window.Epoch, Epoch, StringComparison.Ordinal)) return false;
+        if (window.End != Start || window.Start >= Start) return false;
+        var messages = page.MessagesOrEmpty;
+        if (messages.Count != Start - window.Start) return false;
+
+        var combined = new List<BridgeMessage>(messages.Count + Messages.Count);
+        combined.AddRange(messages);
+        combined.AddRange(Messages);
+        Messages = combined;
+        Start = window.Start;
+        WindowExpanded = true;
         return true;
     }
 
@@ -114,6 +170,7 @@ public sealed class Transcript
         Total = replaced.Total;
         Revision = replaced.Revision;
         SessionId = replaced.SessionId;
+        WindowExpanded = false;
     }
 
     /// Merges changed positions into the window held from absolute index `start`.

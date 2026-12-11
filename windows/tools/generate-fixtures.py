@@ -219,6 +219,41 @@ def main():
         write('session-snapshot-approval.json', approval.snapshot())
         write('session-snapshot-idle.json', idle.snapshot())
 
+        # A session with more turns than one page holds, so an older read (`before=`)
+        # has somewhere to go. It is deliberately kept out of broker.SESSIONS: the
+        # catalog fixture stays the three sessions the existing tests count on, and this
+        # one is served from its own catalog.
+        long_session, _ = codex_session(broker, 'ses-long', '长会话', '/home/developer/repo')
+        for index in range(80):
+            long_session.upsert({'role': 'user', 'content': '第 %d 个请求' % index}, 'req-long-%d' % index)
+            long_session.upsert({'role': 'assistant',
+                                 'content': [{'type': 'text', 'text': '第 %d 个回复' % index}]},
+                                'codex:long-%d' % index)
+        long_session.touch(True)
+        write('sessions-long.json', {'sessions': [long_session.summary()]})
+
+        # The first page holds the newest 25 turns; `start` is where an older read
+        # begins.
+        long_paged = long_session.snapshot(turns='25')
+        write('session-snapshot-long-paged.json', long_paged)
+        long_window = long_paged['history']
+        # One older page of 50 turns. It does not reach the start of history, so the
+        # client must still offer another read afterwards.
+        long_older = long_session.snapshot(before=str(long_window['start']), epoch=long_window['epoch'],
+                                           turns='50')
+        write('session-snapshot-long-older.json', long_older)
+        # And the page that finally reaches position 0.
+        write('session-snapshot-long-oldest.json',
+              long_session.snapshot(before=str(long_older['history']['start']), epoch=long_window['epoch'],
+                                    turns='50'))
+        # A `before` read against an epoch that has been replaced is refused; the client
+        # re-reads the first page instead of splicing the page onto positions that moved.
+        try:
+            long_session.snapshot(before=str(long_window['start']), epoch='deadbeefdeadbeef', turns='50')
+            raise AssertionError('a stale epoch must be refused')
+        except ValueError as error:
+            write('error-stale-epoch-older.json', {'status': 400, 'body': {'error': str(error)}})
+
     write('error-unauthorized.json', {'status': 401, 'body': {'error': 'Unauthorized'}})
     write('error-bad-request.json', {'status': 400, 'body': {'error': '轮次已变化，请重新同步'}})
     folder.cleanup()

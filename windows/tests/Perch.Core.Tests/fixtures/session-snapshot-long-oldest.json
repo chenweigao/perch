@@ -1,0 +1,157 @@
+{
+  "id": "ses-long",
+  "provider": "codex",
+  "title": "长会话",
+  "cwd": "/home/developer/repo",
+  "model": "gpt-5-codex",
+  "thinking": "medium",
+  "permissionMode": "workspace-ask",
+  "busy": false,
+  "archived": false,
+  "updated": 1760000000.0,
+  "revision": 1,
+  "completed": 0,
+  "interactions": [],
+  "error": null,
+  "codexHome": "/home/developer/.codex",
+  "context": null,
+  "commands": [
+    {
+      "name": "compact",
+      "description": "压缩上下文，腾出模型上下文窗口",
+      "runnable": true
+    }
+  ],
+  "resume": "native-thread-1",
+  "permission": {
+    "selected": "workspace-ask",
+    "options": [
+      "read-only",
+      "workspace-ask",
+      "workspace-auto",
+      "full-access"
+    ],
+    "scope": "new-session"
+  },
+  "queue": [],
+  "queuePaused": false,
+  "messages": [
+    {
+      "id": "req-long-0",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 0 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-0",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 0 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-1",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 1 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-1",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 1 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-2",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 2 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-2",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 2 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-3",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 3 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-3",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 3 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-4",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 4 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-4",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 4 个回复"
+        }
+      ],
+      "created_at": ""
+    }
+  ],
+  "history": {
+    "epoch": "00000000000000000000000000001004",
+    "start": 0,
+    "total": 160,
+    "end": 10
+  },
+  "subagents": []
+}
