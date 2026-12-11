@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 15
+SERVICE_VERSION = 20
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -49,6 +49,11 @@ CODEX_BACKFILL_RETRY = 30.0
 # hold thousands of tool/thinking entries, and shipping all of them at once makes
 # opening a long session take seconds on a slow link.
 SNAPSHOT_PAGE_MESSAGES = 500
+# ACP has no request timeout: session/prompt settles only when the whole turn does, so
+# a runtime that stops answering leaves the turn busy with nothing to show. Silence
+# this long while a request is outstanding is reported as state, never as a failed turn.
+try: ACP_STALL_SECONDS = max(1.0, float(os.environ.get('PERCH_ACP_STALL_SECONDS', '180')))
+except ValueError: ACP_STALL_SECONDS = 180.0
 
 def source_fingerprint(path=None):
     """Identity of the code a service is executing. SERVICE_VERSION is bumped by
@@ -69,7 +74,7 @@ def watch_revision():
         parts=[]
         for s in SESSIONS.values():
             st=s.state
-            parts.append((st['id'],st.get('revision',0),st.get('updated'),st.get('busy'),st.get('archived'),st.get('completed'),st.get('turnId'),st.get('turnState'),st.get('error'),st.get('title'),len(st.get('interactions') or ()),tuple(sorted((r.get('id'),r.get('status')) for r in (st.get('requests') or {}).values()))))
+            parts.append((st['id'],st.get('revision',0),st.get('updated'),st.get('busy'),st.get('archived'),st.get('completed'),st.get('turnId'),st.get('turnState'),st.get('error'),st.get('title'),len(st.get('interactions') or ()),bool(st.get('stalled')),tuple(sorted((r.get('id'),r.get('status')) for r in (st.get('requests') or {}).values()))))
         return format(hash(tuple(parts)) & 0xffffffffffffffff,'x')
 MODELS = None
 CODEX_MODELS = None
@@ -136,6 +141,24 @@ def permission_capability(state):
     return {'selected':state['permissionMode'],
             'options':[] if provider in ('dsh', 'agy') else list(PERMISSION_MODES[provider]),
             'scope':PERMISSION_SCOPES[provider]}
+
+def command_catalog(provider, commands):
+    """What a runtime announced, marked with whether Perch can run each command.
+
+    ACP agents run their advertised commands inside session/prompt — the client
+    includes the command text in a regular prompt (ACP v1 "Slash Commands"), so
+    everything they announce is runnable. OMP and Codex expose no command verb
+    over the wire; only /compact has its own RPC, so the rest of what they
+    announce is listed as not runnable instead of failing after the user picks
+    it from the palette.
+    """
+    listed = []
+    for command in commands:
+        if not isinstance(command, dict) or not command.get('name'): continue
+        entry = {k: v for k, v in command.items() if k != 'runnable'}
+        entry['runnable'] = provider in ACP_PROVIDERS or command['name'] == 'compact'
+        listed.append(entry)
+    return listed
 
 def model_catalog():
     global MODELS
@@ -753,6 +776,35 @@ def clip_chars(value, limit):
     value = value.strip()
     return value if len(value) <= limit else value[:limit-1] + '…'
 
+def interaction_summary(item):
+    """One readable line for a pending approval or question, from the shapes the
+    providers use: the question it asked, else its title with whatever detail says
+    what it was about (a command, a reason, the raw input preview), else its own name."""
+    if not isinstance(item, dict): return '待处理请求'
+    data = item.get('input') if isinstance(item.get('input'), dict) else {}
+    for question in data.get('questions') or []:
+        value = clip_chars(question.get('question'), 200) if isinstance(question, dict) else None
+        if value: return value
+    head = clip_chars(item.get('title'), 120) or clip_chars(item.get('question'), 120)
+    detail = None
+    for key in ('command','reason','message','url','server'):
+        value = data.get(key)
+        if isinstance(value, list): value = ' '.join(str(x) for x in value)
+        detail = clip_chars(value, 200)
+        if detail: break
+    if detail is None: detail = clip_chars(item.get('message'), 200)
+    if head is None:
+        head = detail or clip_chars(item.get('name'), 120) or clip_chars(item.get('method'), 120) or '待处理请求'
+        detail = None
+    return head + ' — ' + detail if detail and detail != head else head
+
+def interaction_is_question(item):
+    """Whether a pending request asks the reader something rather than for a decision."""
+    if not isinstance(item, dict): return False
+    if item.get('name') == 'AskUserQuestion' or item.get('method') in ('input','editor'): return True
+    if isinstance(item.get('input'), dict) and item['input'].get('questions'): return True
+    return bool(clip_chars(item.get('question'), 200))
+
 def json_size(value):
     # Runtime text may hold lone surrogates; a size estimate must not fail on them.
     return len(json.dumps(value, ensure_ascii=False).encode('utf-8', 'surrogatepass'))
@@ -1360,6 +1412,7 @@ class CodexSessionAdapter:
                 self.session.finish('unknown'); self.session.state['busy']=False
             # Children ran inside that app-server and ended with it, unobserved.
             self.pending=[]; self.session.subagents.guard(self.session.subagents.settle,'unknown')
+            self.session.record_expired_interactions('进程退出')
             self.session.state['interactions']=[]; self.interactions={}; self.session.touch(True)
     def child(self, thread_id):
         entry=self.session.subagents.entries.get(thread_id) if isinstance(thread_id,str) else None
@@ -1591,18 +1644,40 @@ class ACPSessionAdapter:
         self.pending = {}; self.next_id = 0; self.pending_prompt = None
         self.blocks = {}; self.permission_options = {}
         self.live_id = None; self.stream_seq = 0; self.tools = {}; self.syncing = False; self.pending_config_syncs = 0
+        # Requests carry no timeout, so the bridge keeps its own clock: when each
+        # request went out, when the runtime last said anything, and which wire ids
+        # belong to a turn that was already settled locally.
+        self.sent_at = {}; self.last_frame_at = None; self.abandoned = set()
 
     def reset(self):
         self.pending = {}; self.next_id = 0; self.pending_prompt = None
         self.blocks = {}; self.permission_options = {}
         self.live_id = None; self.stream_seq = 0; self.tools = {}; self.syncing = False; self.pending_config_syncs = 0
+        self.sent_at = {}; self.last_frame_at = None; self.abandoned = set()
     def request(self, method, params, kind):
         self.next_id += 1
         request_id = self.next_id
         self.pending[request_id] = kind
+        self.sent_at[request_id] = time.monotonic()
         if kind == 'set_config': self.pending_config_syncs += 1
         self.session.send({'jsonrpc':'2.0','id':request_id,'method':method,'params':params})
         return request_id
+    def silence_started(self):
+        """Monotonic time the current silence began, or None when nothing is outstanding."""
+        if not self.sent_at: return None
+        return max(self.last_frame_at or 0.0, min(self.sent_at.values()))
+    def stalled(self, state, threshold=None):
+        """Whether the runtime owes an answer and has said nothing past the threshold.
+        A turn waiting on the user's approval is not a stall: the runtime is blocked on
+        us, and the user may take as long as they need."""
+        if not state.get('busy') or state.get('interactions'): return False
+        started = self.silence_started()
+        return started is not None and time.monotonic() - started >= (ACP_STALL_SECONDS if threshold is None else threshold)
+    def abandon(self):
+        """Forget the requests of a turn settled locally; a late answer is dropped
+        instead of resurrecting a turn the user already stopped."""
+        self.abandoned.update(self.pending); self.abandoned.update(self.sent_at)
+        self.pending = {}; self.sent_at = {}; self.pending_config_syncs = 0; self.syncing = False
     def notify(self, method, params):
         self.session.send({'jsonrpc':'2.0','method':method,'params':params})
     def can_flush_prompt(self):
@@ -1658,12 +1733,19 @@ class ACPSessionAdapter:
         # Fold the ACP wire shape into the per-provider event vocabulary event()
         # already switches on. Unknown frames are dropped rather than failing the
         # stream, because ACP runtimes may add extension notifications.
+        self.last_frame_at = time.monotonic()
         if 'method' in frame and 'id' in frame:
             return {'type':'acp_request','wireId':frame['id'],'method':frame['method'],'params':frame.get('params') or {}}
         if 'method' in frame:
             return {'type':'acp_notification','method':frame['method'],'params':frame.get('params') or {}}
         if 'id' in frame:
+            if frame['id'] in self.abandoned:
+                # The turn was settled locally when the runtime stopped answering;
+                # its late answer must not reopen a turn the user already stopped.
+                self.abandoned.discard(frame['id']); self.sent_at.pop(frame['id'], None)
+                return None
             kind = self.pending.pop(frame['id'], 'unknown')
+            self.sent_at.pop(frame['id'], None)
             return {'type':'acp_response','kind':kind,'result':frame.get('result'),'error':frame.get('error')}
         return None
     def fail_prompt(self, message):
@@ -1793,8 +1875,12 @@ class ACPSessionAdapter:
             s['title'] = update['title'].strip()
             return True
         if kind == 'available_commands_update':
-            commands = [{'name':c['name'],'description':c.get('description','')}
-                        for c in (update.get('availableCommands') or []) if isinstance(c, dict) and c.get('name')]
+            # The input hint is part of the announcement: without it the palette
+            # cannot say what a command expects after its name.
+            commands = command_catalog(s['provider'], [
+                {'name':c['name'],'description':c.get('description',''),
+                 **({'input':c['input']} if isinstance(c.get('input'),dict) else {})}
+                for c in (update.get('availableCommands') or []) if isinstance(c, dict) and c.get('name')])
             if commands == s.get('commands'): return False
             s['commands'] = commands
             return True
@@ -2178,6 +2264,7 @@ class Session:
             state['context'] = None
             if not state.get('codexHome'): state['codexHome'] = codex_home(legacy=True)
         self.state = state; self.process = None; self.write_lock = threading.Lock(); self.last_save = 0; self.deleted = False
+        self.drain_thread = None
         self.path = ROOT / 'sessions' / (state['id'] + '.json')
         self.ready = threading.Event(); self.chunks = None; self.command_id = None
         self.sdk_block_index = None
@@ -2193,7 +2280,7 @@ class Session:
         if provider == 'codex' and not state.get('commands'):
             # Codex has no available_commands event; the bridge runs /compact
             # itself, so the session declares it for the composer palette.
-            state['commands']=[{'name':'compact','description':'压缩上下文，腾出模型上下文窗口'}]
+            state['commands']=command_catalog('codex',[{'name':'compact','description':'压缩上下文，腾出模型上下文窗口'}])
     def reset_history_index(self):
         # Epoch changes when history is replaced or the bridge restarts. Never
         # apply positions from a different history, even if revisions coincide.
@@ -2207,12 +2294,70 @@ class Session:
         self.state['revision'] += 1
         if durable or time.monotonic()-self.last_save > 1: self.persist()
         with WATCH: WATCH.notify_all()
+    def record_expired_interactions(self, reason='进程退出'):
+        """Write every pending approval or question into history before it is dropped.
+        A request nobody can answer any more must stay visible and traceable instead of
+        vanishing from the transcript. Nothing is answered or replayed on the reader's
+        behalf: the entry only says what was waiting and why it no longer can be answered.
+        Returns how many entries were written."""
+        pending = [x for x in (self.state.get('interactions') or []) if isinstance(x, dict)]
+        for index, item in enumerate(pending):
+            kind = '提问' if interaction_is_question(item) else '审批'
+            text = '%s因%s失效：%s' % (kind, reason, interaction_summary(item))
+            agent = item.get('subagent')
+            if isinstance(agent, dict) and agent.get('title'): text += '（子 Agent：%s）' % agent['title']
+            # One entry per request, keyed by its own id, so a second pass cannot double it.
+            self.upsert({'role':'assistant','content':[{'type':'text','text':text}],'timestamp':time.time()},
+                        'expired:' + str(item.get('id') or index))
+        return len(pending)
+    def refresh_stall(self):
+        """ACP requests never time out, so a silent runtime would leave the turn busy
+        with nothing to show. Publish that as state — the turn stays running and can
+        still finish — and clear it as soon as the runtime says anything again."""
+        if self.state['provider'] not in ACP_PROVIDERS: return
+        stalled = self.acp_adapter.stalled(self.state)
+        if stalled == bool(self.state.get('stalled')): return
+        started = self.acp_adapter.silence_started()
+        self.state['stalled'] = stalled
+        self.state['stalledSince'] = time.time() - (time.monotonic() - started) if stalled and started is not None else None
+        self.touch(True)
+    def stop_runtime(self):
+        """End a runtime that stopped answering, so the next prompt relaunches it and
+        resumes the session instead of queueing behind a request that never settles.
+        SIGKILL follows a SIGTERM the runtime ignores, so the process is gone before
+        the next prompt looks at it; the wait is short because the service holds its
+        lock while a stopped turn settles."""
+        process = self.process
+        if not process or process.poll() is not None: return
+        try: process.terminate()
+        except Exception: pass
+        try: process.wait(timeout=1)
+        except Exception:
+            try: process.kill()
+            except Exception: pass
+            try: process.wait(timeout=5)
+            except Exception: pass
+    def stop_stalled_turn(self):
+        """Stop a turn whose ACP runtime stopped answering. A session/cancel notification
+        would never be acknowledged — and writing it could block on a runtime that no
+        longer reads — so the turn settles here: its late answer is dropped and the
+        runtime is ended, leaving the next prompt to resume the saved session.
+        Returns False — and changes nothing — while the runtime is still answering."""
+        if self.state['provider'] not in ACP_PROVIDERS or not self.acp_adapter.stalled(self.state): return False
+        self.acp_adapter.abandon()
+        self.state.update(cancelled=True, stopAcknowledged=True, busy=False, stalled=False, stalledSince=None, interactions=[])
+        self.finish('stopped')
+        self.stop_runtime()
+        return True
     def summary(self):
+        self.refresh_stall()
         return {k:self.state[k] for k in ('id','provider','title','cwd','busy','archived','updated','revision','completed','model','error')} | {
             'pending':len(self.state['interactions']), 'cancelled':self.state.get('cancelled',False),
+            'queued':len(self.queue_entries()), 'queuePaused':bool(self.state.get('queuePaused')),
             'thinking':self.state.get('thinking'), 'context':self.state.get('context'),
             'permission':permission_capability(self.state),
             'turnId':self.state.get('turnId'), 'turnState':self.state.get('turnState'),
+            'stalled':bool(self.state.get('stalled')), 'stalledSince':self.state.get('stalledSince'),
             'steer':self.state['provider'] in ('omp','codex'),
             'runningSubagents':sum(1 for x in self.state.get('subagentRoster') or [] if x.get('status') in SUBAGENT_LIVE),
             'qoderRequestedModel':qoder_requested_model(self.state) if self.state['provider'] in QODER_SDK else None}
@@ -2262,13 +2407,29 @@ class Session:
             receipt=receipts[request_id]
             if receipt['digest']!=digest: raise ValueError('requestId 已用于另一条消息')
             return copy.deepcopy(receipt)
+        if s['busy'] and body.get('queue'):
+            # A turn is running. `queue` asks for the message to wait in this session's
+            # own persisted queue instead of being refused, so it is delivered in order
+            # when the turn settles — even if the client that queued it has exited.
+            if s['archived']: raise ValueError('会话已归档')
+            if not text.strip() and not attachments: raise ValueError('消息不能为空')
+            return self.enqueue(request_id,text,digest,self.store_attachments(request_id,attachments) if attachments else [])
         if s['busy'] or s['archived']: raise ValueError('会话正在运行或已归档')
         if not text.strip() and not attachments: raise ValueError('消息不能为空')
+        return self.start_turn(request_id,text,digest,self.store_attachments(request_id,attachments) if attachments else [])
+
+    def start_turn(self, request_id, text, digest, stored):
+        """Hand one message to the runtime. A direct prompt and a queued message share
+        this path, so a queued message is delivered exactly like a sent one."""
+        s=self.state
         if s['provider']=='codex': self.codex_adapter.ensure(True)
         elif not self.process or self.process.poll() is not None: self.launch()
-        stored=self.store_attachments(request_id,attachments) if attachments else []
-        receipt={'id':request_id,'digest':digest,'text':text,'status':'submitting'}
-        receipts[request_id]=receipt
+        receipts=s.setdefault('requests',{})
+        receipt=receipts.get(request_id)
+        if not isinstance(receipt,dict):
+            receipt={'id':request_id,'digest':digest,'text':text}
+            receipts[request_id]=receipt
+        receipt['status']='submitting'
         s.update(busy=True,error=None,cancelled=False,stopRequested=False,stopAcknowledged=False,
                  updated=time.time(),turnId=request_id,turnState='submitting')
         content=text
@@ -2326,6 +2487,138 @@ class Session:
             s['busy']=False; s['error']=str(e); self.finish('unknown')
         self.touch(True)
         return copy.deepcopy(receipt)
+
+    # --- Next-turn queue -------------------------------------------------------
+    # A message sent while a turn runs waits here, in the session's own persisted
+    # state, and is handed to the runtime in order when the turn settles. The queue
+    # belongs to the bridge, not to a client: it survives the client that queued it,
+    # and every client reading this session sees the same entries.
+    #
+    # A stop parks the queue: the text is preserved, nothing is sent, and nothing
+    # resumes on its own — the reader resumes it explicitly. A queued message that
+    # cannot start parks the queue too, so a failure is never retried in a loop.
+
+    def queue_entries(self):
+        entries = self.state.get('queue')
+        return entries if isinstance(entries, list) else []
+
+    def queue_view(self):
+        """What a client reads: the waiting messages, never their stored file paths."""
+        return [{'id': e.get('id'), 'text': e.get('text'), 'queuedAt': e.get('queuedAt'),
+                 'state': e.get('state', 'queued')} for e in self.queue_entries()
+                if isinstance(e, dict)]
+
+    def enqueue(self, request_id, text, digest, stored):
+        s = self.state
+        entries = s.setdefault('queue', [])
+        if not isinstance(entries, list): s['queue'] = entries = []
+        entries.append({'id': request_id, 'digest': digest, 'text': text, 'attachments': stored,
+                        'queuedAt': time.time(), 'state': 'queued'})
+        receipt = {'id': request_id, 'digest': digest, 'text': text, 'status': 'queued', 'mode': 'queue'}
+        s.setdefault('requests', {})[request_id] = receipt
+        self.touch(True)
+        self.ensure_drain()
+        return copy.deepcopy(receipt)
+
+    def pause_queue(self, reason=None):
+        """Park everything waiting. Text is preserved; nothing is sent until an
+        explicit resume, so a stop is never followed by a turn nobody asked for."""
+        s = self.state
+        changed = not s.get('queuePaused')
+        s['queuePaused'] = True
+        for entry in self.queue_entries():
+            if not isinstance(entry, dict) or entry.get('state') != 'queued': continue
+            entry['state'] = 'parked'
+            receipt = (s.get('requests') or {}).get(entry.get('id'))
+            if isinstance(receipt, dict) and receipt.get('status') == 'queued':
+                receipt['status'] = 'parked'
+                if reason: receipt['error'] = reason
+            changed = True
+        if changed: self.touch(True)
+
+    def resume_queue(self):
+        """Lift the pause and let the parked messages go out in order."""
+        s = self.state
+        changed = bool(s.get('queuePaused'))
+        s['queuePaused'] = False
+        for entry in self.queue_entries():
+            if not isinstance(entry, dict) or entry.get('state') != 'parked': continue
+            entry['state'] = 'queued'
+            receipt = (s.get('requests') or {}).get(entry.get('id'))
+            if isinstance(receipt, dict) and receipt.get('status') == 'parked':
+                receipt['status'] = 'queued'; receipt.pop('error', None)
+            changed = True
+        if changed: self.touch(True)
+        self.ensure_drain()
+
+    def cancel_queued(self, request_id):
+        """Drop one waiting message. Only a message that has not been handed to a
+        runtime can be dropped: what is already running is not a queue entry."""
+        s = self.state
+        entries = self.queue_entries()
+        remaining = [e for e in entries if isinstance(e, dict) and e.get('id') != request_id]
+        if len(remaining) == len(entries): raise ValueError('该消息不在排队中')
+        s['queue'] = remaining
+        receipt = (s.get('requests') or {}).get(request_id)
+        if isinstance(receipt, dict) and receipt.get('status') in ('queued', 'parked'):
+            receipt['status'] = 'cancelled'
+        self.touch(True)
+
+    def queue_action(self, body):
+        action = body.get('action')
+        if action == 'resume': self.resume_queue()
+        elif action == 'cancel': self.cancel_queued(body.get('requestId'))
+        elif action == 'pause': self.pause_queue(body.get('reason'))
+        else: raise ValueError('未知队列操作')
+
+    def drain_queue(self):
+        """Hand the oldest waiting message to the runtime. Returns True when one was
+        sent, False when the queue must stop draining — nothing left, parked, a turn
+        still running, or a message that could not start."""
+        s = self.state
+        entries = self.queue_entries()
+        if self.deleted or s.get('queuePaused') or not entries: return False
+        if s['busy'] or s['archived'] or s.get('stopRequested'): return False
+        entry = entries[0]
+        if not isinstance(entry, dict) or entry.get('state') != 'queued': return False
+        s['queue'] = entries[1:]
+        receipt = (s.setdefault('requests', {})).get(entry.get('id'))
+        if not isinstance(receipt, dict):
+            receipt = {'id': entry.get('id'), 'digest': entry.get('digest'), 'text': entry.get('text')}
+            s['requests'][entry.get('id')] = receipt
+        receipt['status'] = 'submitting'; receipt['mode'] = 'queue'
+        # The entry has left the queue before it reaches a runtime, and that is on
+        # disk: a bridge that dies mid-send must not replay the message later.
+        self.persist()
+        try:
+            self.start_turn(entry['id'], entry['text'], entry['digest'], entry.get('attachments') or [])
+            started = bool(s['busy'])
+        except Exception as e:
+            s['busy'] = False; s['error'] = str(e); started = False
+        if started: return True
+        # It never reached a runtime, so it is still waiting rather than lost: park it
+        # at the front and stop draining, so a failure is never retried in a loop.
+        entry['state'] = 'parked'
+        s['queue'] = [entry] + list(self.queue_entries())
+        receipt['status'] = 'parked'; receipt['error'] = s.get('error')
+        self.pause_queue('排队消息未能发送：' + (s.get('error') or '未知错误'))
+        return False
+
+    def ensure_drain(self):
+        if getattr(self, 'drain_thread', None) is not None and self.drain_thread.is_alive(): return
+        self.drain_thread = threading.Thread(target=self.drain_loop, daemon=True)
+        self.drain_thread.start()
+
+    def drain_loop(self):
+        while True:
+            with LOCK:
+                # A message that went out leaves the session busy; the next pass waits
+                # for the turn to settle rather than spinning on it.
+                if self.drain_queue(): continue
+                if self.deleted or self.state.get('queuePaused') or not self.queue_entries(): break
+            with WATCH: WATCH.wait(0.25)
+        self.drain_thread = None
+
     def launch(self):
         s = self.state
         if s['provider']=='codex': self.codex_adapter.ensure(True); return
@@ -2396,6 +2689,9 @@ class Session:
                 if self.deleted: return
                 if self.state['busy']: self.state['error'] = self.state['error'] or '远端进程退出，任务未完成；可重新发送继续历史'
                 if self.state['busy']: self.finish('unknown')
+                # The requests died with the process; say so in the transcript
+                # instead of clearing them into nothing.
+                self.record_expired_interactions('进程退出')
                 self.state['busy'] = False; self.state['interactions'] = []; self.subagents.guard(self.subagents.settle); self.touch(True)
     def upsert(self, message, identity):
         value = copy.deepcopy(normalize(message,identity))
@@ -2448,6 +2744,9 @@ class Session:
 
     def event(self,e):
         s = self.state; t = e.get('type'); provider = s['provider']; durable = False
+        # Every frame the runtime sent counts as activity, whatever the adapter folded
+        # it into: a silent runtime is what the stall check looks for.
+        if provider in ACP_PROVIDERS: self.acp_adapter.last_frame_at = time.monotonic()
         # Child messages belong to the Agent tool, whose result remains visible.
         # They must not create main-session turns or replace its streaming tail, so
         # they go to that subagent's own transcript; child stream events are dropped.
@@ -2546,7 +2845,7 @@ class Session:
             # The runtime is the only authority on which commands this session has,
             # and it re-sends the whole list as extensions mount, so an unchanged
             # list must not bump the revision the Mac polls on.
-            commands=[c for c in (e.get('commands') or []) if c.get('name')]
+            commands=command_catalog('omp',[c for c in (e.get('commands') or []) if c.get('name')])
             if commands == s.get('commands'): return
             s['commands']=commands
         elif provider in ('qoder','qoderintl','claude') and t == 'interaction':
@@ -2750,6 +3049,9 @@ class Session:
         self.touch(True)
 
     def snapshot(self, revision=None, turns=None, start=None, epoch=None, before=None):
+        # Before the unchanged short-circuit: a stall that began while nothing else
+        # changed must still bump the revision, or a polling client never sees it.
+        self.refresh_stall()
         live=[x for x in self.state['interactions'] if not x.get('expires') or x['expires']>time.time()]
         if live != self.state['interactions']: self.state['interactions']=live; self.touch(True)
         paged = turns is not None or start is not None or before is not None
@@ -2757,6 +3059,7 @@ class Session:
             if revision == str(self.state['revision']): return {'unchanged':True}
             s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','subagentRoster')})
             s['permission']=permission_capability(self.state)
+            s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
             if s.get('partial'): s['messages'].append(normalize(s.pop('partial'),'live'))
             s['subagents']=self.subagents.live()
             return s
@@ -2784,6 +3087,7 @@ class Session:
         # history is neither deep-copied nor serialized for every stream tick.
         s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','messages','partial','subagentRoster')})
         s['permission']=permission_capability(self.state)
+        s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
         if delta:
             indices = sorted(i for i, version in self.message_versions.items() if first <= i < count and version > since)
             if partial: indices.append(count)
@@ -2799,8 +3103,13 @@ def load():
     for path in (ROOT/'sessions').glob('*.json'):
         s=json.loads(path.read_text())
         if s['busy']: s['error']='托管服务曾中断，任务未完成；发送新消息以恢复历史'
-        s['busy']=False; s['interactions']=[]; s['revision']+=1
-        restored=Session(s); restored.persist(); SESSIONS[s['id']]=restored
+        s['busy']=False; s['revision']+=1
+        restored=Session(s)
+        # The service restarted, so the runtime that owed these answers is gone too:
+        # record what was waiting before the list is cleared.
+        restored.record_expired_interactions('服务重启')
+        s['interactions']=[]
+        restored.persist(); SESSIONS[s['id']]=restored
         for receipt in s.get('requests',{}).values():
             if receipt['status'] in ('submitting','submitted','accepted','running'): receipt['status']='unknown'
         if s.get('turnState') in ('submitting','submitted','accepted','running'): restored.finish('unknown')
@@ -2808,6 +3117,10 @@ def load():
             s['commandResult'].update(status='unknown',error='服务曾中断，命令结果未知')
         restored.subagents.recover()
         restored.persist()
+        # Messages that were still waiting never reached a runtime, so they stay
+        # queued and go out in order now. Anything that had already been handed over
+        # was popped from the queue and is marked unknown above — never replayed.
+        if restored.queue_entries(): restored.ensure_drain()
     # Transcript folders of sessions that no longer exist are orphans.
     folder=ROOT/'subagents'
     if folder.is_dir():
@@ -2867,8 +3180,12 @@ class Handler(BaseHTTPRequestHandler):
                     if target_provider in QODER_SDK:
                         qoder_agent=target_provider
                         qoder_has_model=bool(qoder_requested_model(target.state))
+                    # Claude validates a switch against the SDK's own catalog; a default
+                    # model takes no effort, so only a session that names one needs it.
+                    needs_claude_catalog=target_provider=='claude' and bool(body.get('model') or (path[3]=='thinking' and target.state.get('model')))
                 if needs_codex_catalog: codex_models=codex_catalog(selected_home)
                 if qoder_agent and (body.get('model') or (path[3]=='thinking' and qoder_has_model)): qoder_models=qoder_catalog(qoder_agent)
+                if needs_claude_catalog: claude_models=claude_catalog()
             elif not post and len(path)==5 and path[1]=='sessions' and path[3]=='subagents':
                 # A Codex child's own history is read from the runtime outside the lock.
                 with LOCK:
@@ -2939,8 +3256,10 @@ class Handler(BaseHTTPRequestHandler):
                             result=s.prompt(body)
                         elif action=='steer':
                             result=s.steer(body)
+                        elif action=='queue':
+                            s.queue_action(body)
                         elif action=='model':
-                            if s.state['provider'] not in ('omp','qoder','qoderintl','dsh','codex','kimi','agy'): raise ValueError('当前 Agent 不支持切换模型')
+                            if s.state['provider'] not in ('omp','qoder','qoderintl','dsh','codex','kimi','agy','claude'): raise ValueError('当前 Agent 不支持切换模型')
                             if s.state['busy']: raise ValueError('请先停止或完成当前任务')
                             provider,model=body.get('provider',''),body.get('model','')
                             if s.state['provider'] in QODER_SDK:
@@ -2948,6 +3267,21 @@ class Handler(BaseHTTPRequestHandler):
                                 current=s.state.get('thinking')
                                 if entry is not None and current in entry.get('thinking',[]): selected=current
                                 apply_qoder_selection(s.state,entry,selected); s.touch(True)
+                            elif s.state['provider']=='claude':
+                                # Claude starts a fresh SDK query per turn and passes the
+                                # model as an option, so the worker keeps the new value and
+                                # the next turn runs on it; the running turn is untouched.
+                                # An empty model means the runtime default, which takes no
+                                # effort, so this branch must precede the both-fields guard.
+                                entry,_=claude_selection(model,catalog=claude_models)
+                                if provider and provider!='claude': raise ValueError('Claude 不认识该模型，请刷新模型列表后重试')
+                                s.state['model']=model; s.state['provider_id']='claude'
+                                if not model: s.state['thinking']=None
+                                elif s.state.get('thinking') and (entry is None or s.state['thinking'] not in entry.get('thinking',[])):
+                                    s.state['thinking']=None
+                                if s.process and s.process.poll() is None:
+                                    s.send({'type':'set_model','model':model})
+                                s.touch(True)
                             elif not provider or not model: raise ValueError('请同时指定 provider 和模型')
                             elif s.state['provider']=='codex':
                                 if provider!='codex': raise ValueError('Codex 不认识该模型，请刷新模型列表后重试')
@@ -2990,13 +3324,22 @@ class Handler(BaseHTTPRequestHandler):
                             s.state['permissionMode']=mode; s.touch(True)
                             result={'ok':True,'permission':permission_capability(s.state)}
                         elif action=='thinking':
-                            if s.state['provider'] not in ('omp','qoder','qoderintl','dsh','codex','kimi','agy'): raise ValueError('当前 Agent 不支持设置思考强度')
+                            if s.state['provider'] not in ('omp','qoder','qoderintl','dsh','codex','kimi','agy','claude'): raise ValueError('当前 Agent 不支持设置思考强度')
                             level=body.get('level','')
                             if not level: raise ValueError('请指定思考强度')
                             if s.state['provider'] in QODER_SDK:
                                 if s.state['busy']: raise ValueError('请先停止或完成当前任务')
                                 qoder_selection(s.state['provider'],qoder_requested_model(s.state),level,qoder_models)
                                 s.state['thinking']=level; s.touch(True)
+                            elif s.state['provider']=='claude':
+                                # Effort rides the next turn's SDK query, like the model:
+                                # the catalog is the only source of the levels a model takes.
+                                if s.state['busy']: raise ValueError('请先停止或完成当前任务')
+                                claude_selection(s.state.get('model'),level,claude_models)
+                                s.state['thinking']=level
+                                if s.process and s.process.poll() is None:
+                                    s.send({'type':'set_thinking','level':level})
+                                s.touch(True)
                             elif s.state['provider']=='codex':
                                 if s.state['busy']: raise ValueError('请先停止或完成当前任务')
                                 codex_selection(s.state.get('model'),level,codex_models)
@@ -3020,9 +3363,14 @@ class Handler(BaseHTTPRequestHandler):
                                     s.send({'id':'state','type':'get_state'})
                                 s.state['thinking']=level; s.touch(True)
                         elif action=='command':
+                            name=body.get('name','')
+                            if s.state['provider'] in ACP_PROVIDERS:
+                                # ACP runs advertised commands inside session/prompt, so
+                                # a client sends them as a message; there is no separate
+                                # command to start here, and starting one would double-send.
+                                raise ValueError('该 Agent 的命令随消息一起发送，请直接发送 /'+(name or '?'))
                             if s.state['provider'] not in ('omp','codex'): raise ValueError('当前 Agent 不支持命令')
                             if s.state['busy']: raise ValueError('请先停止或完成当前任务')
-                            name=body.get('name','')
                             # The omp runtime has no generic command verb: probing
                             # execute_command/run_command/slash_command all returned
                             # "Unknown command". Only compact has its own RPC.
@@ -3049,12 +3397,19 @@ class Handler(BaseHTTPRequestHandler):
                                         # stop settles locally instead of on the wire.
                                         s.acp_adapter.pending_prompt=None; s.state['cancelled']=True; s.state['busy']=False
                                         s.finish('stopped')
-                                    elif s.state.get('resume'):
-                                        s.acp_adapter.notify('session/cancel', {'sessionId':s.state['resume']})
-                                    else: raise ValueError('会话尚未完成握手，请稍候')
+                                    elif not s.stop_stalled_turn():
+                                        # Still answering: ask the runtime to cancel and
+                                        # wait for its answer, as before.
+                                        if s.state.get('resume'):
+                                            s.acp_adapter.notify('session/cancel', {'sessionId':s.state['resume']})
+                                        else: raise ValueError('会话尚未完成握手，请稍候')
                                 else:
                                     s.send({'type':'abort','turnId':body['turnId']})
                                 s.state['stopRequested']=True; s.touch(True)
+                                # A stop parks whatever was waiting for the next turn:
+                                # the text is kept, nothing is sent, and nothing resumes
+                                # on its own.
+                                if s.queue_entries(): s.pause_queue('已停止，排队消息未发送')
                         elif action=='answer':
                             if 'planRevision' in body:
                                 s.answer_plan(body)

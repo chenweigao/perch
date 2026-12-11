@@ -46,6 +46,14 @@ readline.createInterface({input: process.stdin}).on('line', async line => {
       return;
     }
     if (cmd.type === 'answer') { pending.get(cmd.id)?.(cmd); pending.delete(cmd.id); return; }
+    if (cmd.type === 'set_model' || cmd.type === 'set_thinking') {
+      // Each turn starts its own SDK query and passes the model/effort as an option,
+      // so a switch lands on the next turn. The bridge only sends this while idle;
+      // a running turn keeps the settings it started with.
+      if (cmd.type === 'set_model') cfg.model = cmd.model || undefined;
+      else cfg.thinking = cmd.level || undefined;
+      return;
+    }
     if (cmd.type !== 'prompt' || active) throw new Error('会话正在运行');
     activeTurn = cmd.id;
     const permissionMode = cmd.permissionMode ?? 'default';

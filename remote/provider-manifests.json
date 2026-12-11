@@ -1,0 +1,286 @@
+{
+  "acp": {
+    "package": "@agentclientprotocol/sdk",
+    "schema": "v1",
+    "stable": [
+      "authenticate",
+      "fs/read_text_file",
+      "fs/write_text_file",
+      "initialize",
+      "session/cancel",
+      "session/close",
+      "session/delete",
+      "session/list",
+      "session/load",
+      "session/new",
+      "session/prompt",
+      "session/request_permission",
+      "session/resume",
+      "session/set_config_option",
+      "session/set_mode",
+      "session/set_title",
+      "session/update",
+      "terminal/create",
+      "terminal/kill",
+      "terminal/output",
+      "terminal/release",
+      "terminal/wait_for_exit"
+    ],
+    "unstable": [
+      "authenticate",
+      "fs/read_text_file",
+      "fs/write_text_file",
+      "initialize",
+      "session/archive",
+      "session/cancel",
+      "session/close",
+      "session/delete",
+      "session/fork",
+      "session/list",
+      "session/load",
+      "session/new",
+      "session/options",
+      "session/prompt",
+      "session/request_permission",
+      "session/resume",
+      "session/set_config_option",
+      "session/set_mode",
+      "session/set_title",
+      "session/status",
+      "session/unarchive",
+      "session/update",
+      "terminal/create",
+      "terminal/kill",
+      "terminal/output",
+      "terminal/release",
+      "terminal/wait_for_exit"
+    ],
+    "version": "2.14.0"
+  },
+  "generator": "scripts/generate-provider-manifests.py",
+  "providers": {
+    "agy": {
+      "acpMethods": [
+        "initialize",
+        "session/cancel",
+        "session/new",
+        "session/prompt",
+        "session/request_permission",
+        "session/resume",
+        "session/set_config_option",
+        "session/set_mode",
+        "session/update"
+      ],
+      "package": null,
+      "pin": null,
+      "source": "manual",
+      "version": null
+    },
+    "claude": {
+      "extras": {
+        "canUseToolContext": [
+          "agentID",
+          "decisionReason",
+          "signal",
+          "toolUseID"
+        ],
+        "permissionResult": [
+          "behavior",
+          "message",
+          "updatedInput"
+        ]
+      },
+      "integrity": "sha512-VUxgraOIxnu4COhS9IkP3AF21kh9KOOF8oyU7pc6q0PfzMPlarbnhXvuhCNIPPYddhIev+17LLq1nZ700GdLBg==",
+      "package": "@anthropic-ai/claude-agent-sdk",
+      "pin": "remote/package.json",
+      "surface": {
+        "exports": [
+          "query"
+        ],
+        "handleMethods": [
+          "close",
+          "getContextUsage",
+          "interrupt",
+          "stopTask",
+          "supportedModels"
+        ],
+        "options": [
+          "abortController",
+          "allowDangerouslySkipPermissions",
+          "canUseTool",
+          "cwd",
+          "effort",
+          "forwardSubagentText",
+          "hooks",
+          "includePartialMessages",
+          "model",
+          "options",
+          "pathToClaudeCodeExecutable",
+          "permissionMode",
+          "prompt",
+          "resume"
+        ]
+      },
+      "version": "0.3.302"
+    },
+    "dsh": {
+      "acpMethods": [
+        "initialize",
+        "session/cancel",
+        "session/new",
+        "session/prompt",
+        "session/request_permission",
+        "session/resume",
+        "session/set_config_option",
+        "session/set_mode",
+        "session/update"
+      ],
+      "package": "deepseek-harness-sdk",
+      "pin": "scripts/install-native-service.sh",
+      "requires": {
+        "deepseek-harness-runtime-bin": "0.1.5rc1"
+      },
+      "runtime": {
+        "attribute": "bundled_runtime_path",
+        "module": "deepseek_harness_runtime",
+        "package": "deepseek-harness-runtime-bin",
+        "version": "0.1.5rc1",
+        "wheel": "deepseek_harness_runtime_bin-0.1.5rc1-py3-none-win_amd64.whl"
+      },
+      "version": "0.1.5rc1"
+    },
+    "kimi": {
+      "acpMethods": [
+        "initialize",
+        "session/cancel",
+        "session/new",
+        "session/prompt",
+        "session/request_permission",
+        "session/resume",
+        "session/set_config_option",
+        "session/set_mode",
+        "session/update"
+      ],
+      "integrity": "sha512-hqoa3SDO6oWewpC+Li1DjdOurcwBApEGUrchKoooHBpYxxV9+1skkzPj3mXNZxHcrdq6mc/js2r2kzBN0xS7QA==",
+      "package": "@moonshot-ai/kimi-code",
+      "pin": null,
+      "version": "2.10.0"
+    },
+    "qoder": {
+      "extras": {
+        "canUseToolContext": [
+          "description",
+          "signal",
+          "title",
+          "toolUseID"
+        ],
+        "modelParameters": [
+          "contextWindow",
+          "outerProvider",
+          "reasoningEffort"
+        ],
+        "permissionResult": [
+          "behavior",
+          "message",
+          "updatedInput"
+        ],
+        "resolveModelResult": [
+          "model",
+          "parameters"
+        ]
+      },
+      "integrity": "sha512-cMctrqlvGQ5s9qlICeRXZOybGjFZY8mULOKnjQArRDSIhU7n35U4AVYQL2GKi1b29ITwKOsFtokShIP2njoxhw==",
+      "package": "@qoder-ai/qoder-agent-sdk",
+      "pin": "remote/package.json",
+      "surface": {
+        "exports": [
+          "qodercliAuth",
+          "query",
+          "startDaemon"
+        ],
+        "handleMethods": [
+          "accountInfo",
+          "getModels",
+          "interrupt",
+          "stop"
+        ],
+        "options": [
+          "allowDangerouslySkipPermissions",
+          "auth",
+          "canUseTool",
+          "cwd",
+          "fetchStrategy",
+          "includePartialMessages",
+          "initializeTimeoutMs",
+          "model",
+          "options",
+          "pathToQoderCLIExecutable",
+          "permissionMode",
+          "prompt",
+          "resolveModel",
+          "resume",
+          "uid"
+        ]
+      },
+      "version": "1.0.51"
+    },
+    "qodercn": {
+      "extras": {
+        "canUseToolContext": [
+          "description",
+          "signal",
+          "title",
+          "toolUseID"
+        ],
+        "modelParameters": [
+          "contextWindow",
+          "outerProvider",
+          "reasoningEffort"
+        ],
+        "permissionResult": [
+          "behavior",
+          "message",
+          "updatedInput"
+        ],
+        "resolveModelResult": [
+          "model",
+          "parameters"
+        ]
+      },
+      "integrity": "sha512-jYOuRBrWkubMhEfc67BzZB5YxUedvLWU/vyO+jtK8t1nyon2vLUgPVRRbYxYabbyOFlegMXjrhOV/kVAk64bbg==",
+      "package": "@qodercn-ai/qodercn-agent-sdk",
+      "pin": "remote/package.json",
+      "surface": {
+        "exports": [
+          "qodercliAuth",
+          "query",
+          "startDaemon"
+        ],
+        "handleMethods": [
+          "accountInfo",
+          "getModels",
+          "interrupt",
+          "stop"
+        ],
+        "options": [
+          "allowDangerouslySkipPermissions",
+          "auth",
+          "canUseTool",
+          "cwd",
+          "fetchStrategy",
+          "includePartialMessages",
+          "initializeTimeoutMs",
+          "model",
+          "options",
+          "pathToQoderCLIExecutable",
+          "permissionMode",
+          "prompt",
+          "resolveModel",
+          "resume",
+          "uid"
+        ]
+      },
+      "version": "1.0.45"
+    }
+  }
+}

@@ -15,12 +15,12 @@ public struct KimiPrompt: Decodable, Identifiable, Equatable, Sendable {
     public var label: String {
         if let error { return error }
         switch status {
-        case "sending": return "Sending"
-        case "queued", "blocked": return "Queued for next turn"
-        case "steering": return "Steering requested"
-        case "steered": return "Accepted · waiting for context"
-        case "running": return "Running"
-        default: return "Send unconfirmed"
+        case "sending": return "Sending"  // l10n-key
+        case "queued", "blocked": return "Queued for next turn"  // l10n-key
+        case "steering": return "Steering requested"  // l10n-key
+        case "steered": return "Accepted · waiting for context"  // l10n-key
+        case "running": return "Running"  // l10n-key
+        default: return "Send unconfirmed"  // l10n-key
         }
     }
     public init(id: String, content: [JSONValue]) {

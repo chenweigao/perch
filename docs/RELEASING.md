@@ -63,8 +63,8 @@ release hosting with update signing keys; revisit when those exist.
 Releases carry a zipped, ad-hoc signed `Perch.app` built by the
 `release` workflow (push a `v<version>` tag to run it). No Apple Developer
 identity or notarization is involved; Gatekeeper asks first-time users to
-right-click → Open once. Homebrew users can `brew install --no-quarantine`
-equivalents when a cask exists.
+right-click → Open once. The Homebrew cask lives in this repository at
+`packaging/homebrew/Casks/perch.rb`; see "Homebrew cask" below.
 
 Cut a release:
 
@@ -76,10 +76,29 @@ on a clean, synced main. It bumps the plist, runs the gate suite (build,
 WorkbenchChecks, ConnectionChecks, localization, public-source, publication),
 asks for one confirmation, then pushes main and the tag.
 3. The workflow attaches `Perch-<version>-<revision>.zip` and its SHA-256 to
-   the Release. Optionally add `docs/release-notes/<tag>.md` before tagging to
-   control the notes; otherwise they are generated.
+   the Release. Add `docs/release-notes/<tag>.md` before tagging to control the
+   notes; otherwise they are generated. Start from
+   `docs/release-notes/TEMPLATE.md` and run
+   `python3 scripts/check-release-notes.py --tag <tag>`: the notes must name the
+   same version in the file name, title and download line, describe an ad-hoc
+   signed build, match the `CFBundleShortVersionString` of the tagged commit, and
+   mention the bridge or the protocol whenever `SERVICE_VERSION` changed since the
+   previous tag.
 4. Verify the artifact on a clean machine: download, unzip, right-click → Open,
    and confirm the version line in Settings.
 
 Local rehearsal without publishing: `scripts/build-release.sh` produces the
 same zip under `build/release/`, verifies the signature, and prints the path.
+
+## Homebrew cask
+
+`packaging/homebrew/Casks/perch.rb` is the recipe, reviewed with the app. The
+asset name carries the build revision, so after publishing a release run
+`python3 scripts/update-cask.py --tag v<version>` (needs `gh` signed in to the
+repository) to fill in the version, asset name and checksum.
+
+The target tap is `chenweigao/homebrew-perch`, installed as
+`brew install --cask --no-quarantine chenweigao/perch/perch`. Submitting the
+cask to that tap needs write access to the tap repository and is a manual step
+outside this repository; until it is published, the recipe here is the source of
+truth and the release page stays the install path.

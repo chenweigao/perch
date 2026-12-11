@@ -80,22 +80,22 @@ public struct ConversationActivity {
         self.isStopping = online && pendingCount == 0 && isStopping
         animates = online && isRunning && pendingCount == 0 && !isStopping
         isVisible = !online || isRunning || pendingCount > 0 || !todos.isEmpty || uncertain
-        if !online { title = "Connection lost"; symbol = "wifi.exclamationmark" }
-        else if pendingCount > 0 { title = "Needs your input"; symbol = "hand.raised" }
-        else if isStopping { title = "Stopping…"; symbol = "stop.circle" }
+        if !online { title = "Connection lost"; symbol = "wifi.exclamationmark" }  // l10n-key
+        else if pendingCount > 0 { title = "Needs your input"; symbol = "hand.raised" }  // l10n-key
+        else if isStopping { title = "Stopping…"; symbol = "stop.circle" }  // l10n-key
         else if isRunning, let tool = active.first {
             switch tool.name.lowercased() {
-            case "read", "read_file", "readfile": title = "Reading files…"
-            case "edit", "write", "edit_file", "write_file", "apply_patch": title = "Editing files…"
-            case "bash", "shell", "exec_command": title = "Running command…"
-            default: title = "Working…"
+            case "read", "read_file", "readfile": title = "Reading files…"  // l10n-key
+            case "edit", "write", "edit_file", "write_file", "apply_patch": title = "Editing files…"  // l10n-key
+            case "bash", "shell", "exec_command": title = "Running command…"  // l10n-key
+            default: title = "Working…"  // l10n-key
             }
             symbol = "terminal"
-        } else if isRunning && isThinking { title = "Thinking…"; symbol = "brain" }
-        else if isRunning && isResponding { title = "Writing response…"; symbol = "text.alignleft" }
-        else if isRunning { title = "Working…"; symbol = "ellipsis" }
-        else if uncertain { title = "Review tool results"; symbol = "exclamationmark.circle" }
-        else { title = "Plan remaining"; symbol = "checklist" }
+        } else if isRunning && isThinking { title = "Thinking…"; symbol = "brain" }  // l10n-key
+        else if isRunning && isResponding { title = "Writing response…"; symbol = "text.alignleft" }  // l10n-key
+        else if isRunning { title = "Working…"; symbol = "ellipsis" }  // l10n-key
+        else if uncertain { title = "Review tool results"; symbol = "exclamationmark.circle" }  // l10n-key
+        else { title = "Plan remaining"; symbol = "checklist" }  // l10n-key
     }
 
     public static func summary(of tool: VisibleTool) -> String {

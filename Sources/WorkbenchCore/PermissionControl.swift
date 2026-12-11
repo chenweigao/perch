@@ -62,43 +62,43 @@ public enum PermissionCatalog {
         switch provider {
         case .kimi:
             return [
-                PermissionOption(id: "default", titleKey: "始终询问", detailKey: "每次工具执行前都请求你的批准。"),
-                PermissionOption(id: "plan", titleKey: "仅规划", detailKey: "只规划任务，不直接执行修改。"),
-                PermissionOption(id: "yolo", titleKey: "需要时询问", detailKey: "由 Kimi 判断何时需要请求批准。", risk: .elevated),
-                PermissionOption(id: "auto", titleKey: "从不询问", detailKey: "Kimi 可直接执行工具，不再请求批准。", risk: .dangerous)
+                PermissionOption(id: "default", titleKey: "始终询问", detailKey: "每次工具执行前都请求你的批准。"),  // l10n-key
+                PermissionOption(id: "plan", titleKey: "仅规划", detailKey: "只规划任务，不直接执行修改。"),  // l10n-key
+                PermissionOption(id: "yolo", titleKey: "需要时询问", detailKey: "由 Kimi 判断何时需要请求批准。", risk: .elevated),  // l10n-key
+                PermissionOption(id: "auto", titleKey: "从不询问", detailKey: "Kimi 可直接执行工具，不再请求批准。", risk: .dangerous)  // l10n-key
             ]
         case .omp:
             return [
-                PermissionOption(id: "always-ask", titleKey: "始终询问", detailKey: "执行工具前始终请求你的批准。"),
-                PermissionOption(id: "write", titleKey: "允许写入", detailKey: "允许工作区写入；其他敏感操作仍可能请求批准。", risk: .elevated),
-                PermissionOption(id: "yolo", titleKey: "自动执行", detailKey: "OMP 不再请求工具执行批准。", risk: .dangerous)
+                PermissionOption(id: "always-ask", titleKey: "始终询问", detailKey: "执行工具前始终请求你的批准。"),  // l10n-key
+                PermissionOption(id: "write", titleKey: "允许写入", detailKey: "允许工作区写入；其他敏感操作仍可能请求批准。", risk: .elevated),  // l10n-key
+                PermissionOption(id: "yolo", titleKey: "自动执行", detailKey: "OMP 不再请求工具执行批准。", risk: .dangerous)  // l10n-key
             ]
         case .qoder, .qoderintl:
             return [
-                PermissionOption(id: "default", titleKey: "默认确认", detailKey: "使用 Qoder 的默认权限策略。"),
-                PermissionOption(id: "acceptEdits", titleKey: "自动接受编辑", detailKey: "自动接受文件编辑，其他操作仍按 Qoder 策略确认。", risk: .elevated),
-                PermissionOption(id: "plan", titleKey: "仅规划", detailKey: "只规划任务，不直接执行修改。"),
-                PermissionOption(id: "dontAsk", titleKey: "不主动询问", detailKey: "尽量继续执行而不向你提问。", risk: .elevated),
-                PermissionOption(id: "auto", titleKey: "自动判断", detailKey: "由 Qoder 自动决定工具权限。", risk: .elevated),
-                PermissionOption(id: "bypassPermissions", titleKey: "绕过权限检查", detailKey: "跳过 Qoder 权限检查，允许危险操作。", risk: .dangerous)
+                PermissionOption(id: "default", titleKey: "默认确认", detailKey: "使用 Qoder 的默认权限策略。"),  // l10n-key
+                PermissionOption(id: "acceptEdits", titleKey: "自动接受编辑", detailKey: "自动接受文件编辑，其他操作仍按 Qoder 策略确认。", risk: .elevated),  // l10n-key
+                PermissionOption(id: "plan", titleKey: "仅规划", detailKey: "只规划任务，不直接执行修改。"),  // l10n-key
+                PermissionOption(id: "dontAsk", titleKey: "不主动询问", detailKey: "尽量继续执行而不向你提问。", risk: .elevated),  // l10n-key
+                PermissionOption(id: "auto", titleKey: "自动判断", detailKey: "由 Qoder 自动决定工具权限。", risk: .elevated),  // l10n-key
+                PermissionOption(id: "bypassPermissions", titleKey: "绕过权限检查", detailKey: "跳过 Qoder 权限检查，允许危险操作。", risk: .dangerous)  // l10n-key
             ]
         case .dsh:
-            return [PermissionOption(id: runtimeManaged, titleKey: "运行时逐次确认", detailKey: "DeepSeek 在每次需要权限时通过运行时审批卡片询问。")]
+            return [PermissionOption(id: runtimeManaged, titleKey: "运行时逐次确认", detailKey: "DeepSeek 在每次需要权限时通过运行时审批卡片询问。")]  // l10n-key
         case .agy:
-            return [PermissionOption(id: runtimeManaged, titleKey: "运行时逐次确认", detailKey: "Antigravity 在每次需要权限时通过运行时审批卡片询问。")]
+            return [PermissionOption(id: runtimeManaged, titleKey: "运行时逐次确认", detailKey: "Antigravity 在每次需要权限时通过运行时审批卡片询问。")]  // l10n-key
         case .codex:
             return [
-                PermissionOption(id: "read-only", titleKey: "只读", detailKey: "仅允许读取；写入和其他额外权限需要批准。"),
-                PermissionOption(id: "workspace-ask", titleKey: "工作区 · 需要时询问", detailKey: "允许在工作区内写入，额外权限由你批准。"),
-                PermissionOption(id: "workspace-auto", titleKey: "工作区 · 自动执行", detailKey: "允许在工作区内写入且不再请求批准。", risk: .elevated),
-                PermissionOption(id: "full-access", titleKey: "完全访问", detailKey: "可访问工作区外文件和网络，执行命令时不再请求批准。", risk: .dangerous)
+                PermissionOption(id: "read-only", titleKey: "只读", detailKey: "仅允许读取；写入和其他额外权限需要批准。"),  // l10n-key
+                PermissionOption(id: "workspace-ask", titleKey: "工作区 · 需要时询问", detailKey: "允许在工作区内写入，额外权限由你批准。"),  // l10n-key
+                PermissionOption(id: "workspace-auto", titleKey: "工作区 · 自动执行", detailKey: "允许在工作区内写入且不再请求批准。", risk: .elevated),  // l10n-key
+                PermissionOption(id: "full-access", titleKey: "完全访问", detailKey: "可访问工作区外文件和网络，执行命令时不再请求批准。", risk: .dangerous)  // l10n-key
             ]
         case .claude:
             return [
-                PermissionOption(id: "default", titleKey: "默认确认", detailKey: "使用 Claude Code 的默认权限策略。"),
-                PermissionOption(id: "acceptEdits", titleKey: "自动接受编辑", detailKey: "自动接受文件编辑，其他操作仍按 Claude Code 策略确认。", risk: .elevated),
-                PermissionOption(id: "plan", titleKey: "仅规划", detailKey: "只规划任务，不直接执行修改。"),
-                PermissionOption(id: "bypassPermissions", titleKey: "绕过权限检查", detailKey: "跳过 Claude Code 权限检查，允许危险操作。", risk: .dangerous)
+                PermissionOption(id: "default", titleKey: "默认确认", detailKey: "使用 Claude Code 的默认权限策略。"),  // l10n-key
+                PermissionOption(id: "acceptEdits", titleKey: "自动接受编辑", detailKey: "自动接受文件编辑，其他操作仍按 Claude Code 策略确认。", risk: .elevated),  // l10n-key
+                PermissionOption(id: "plan", titleKey: "仅规划", detailKey: "只规划任务，不直接执行修改。"),  // l10n-key
+                PermissionOption(id: "bypassPermissions", titleKey: "绕过权限检查", detailKey: "跳过 Claude Code 权限检查，允许危险操作。", risk: .dangerous)  // l10n-key
             ]
         case .terminal:
             return []
