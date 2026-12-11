@@ -47,7 +47,10 @@ final class RemoteSetupController: ObservableObject {
     init(host: SSHHost? = nil, initialProvider: SessionKind? = nil) {
         original = host; hostID = host?.id ?? UUID()
         destination = host?.destination ?? ""; name = host?.name ?? ""
-        provider = initialProvider ?? host?.enabledAgents.first ?? .kimi
+        // `terminal` is decode-only legacy and is never a selectable provider; a
+        // host saved with it, or a caller asking for it, falls back to Kimi.
+        let requested = initialProvider ?? host?.enabledAgents.first
+        provider = requested.flatMap { RemoteSetup.agents.contains($0) ? $0 : nil } ?? .kimi
         enabledAgents = Set(host?.enabledAgents ?? [])
         let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh/config")
         if let text = try? String(contentsOf: config, encoding: .utf8) { aliases = RemoteSetup.sshAliases(text) }
@@ -81,7 +84,8 @@ final class RemoteSetupController: ObservableObject {
         case .codex: return URL(string: "https://github.com/openai/codex#installation")!
         case .claude: return URL(string: "https://code.claude.com/docs/en/setup")!
         case .agy: return URL(string: "https://antigravity.google/docs/cli")!
-        case .terminal: return URL(string: "https://github.com/herdrdev/herdr")!
+        // Unreachable: `init` keeps the provider inside `RemoteSetup.agents`.
+        case .terminal: return URL(string: "https://github.com/chenweigao/perch")!
         }
     }
     var installCommand: String? {
@@ -105,7 +109,7 @@ final class RemoteSetupController: ObservableObject {
         case .claude: return "claude"
         case .dsh: return "" // The user's shell/profile owns DEEPSEEK_API_KEY.
         case .agy: return "agy acp --login"
-        case .terminal: return "herdr"
+        case .terminal: return "" // Unreachable: `init` keeps the provider inside `RemoteSetup.agents`.
         }
     }
     func invalidateAgent() {

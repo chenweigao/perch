@@ -4,7 +4,7 @@ import WorkbenchCore
 
 /// The quick command line in the reader's subordinate sheet: a second opaque
 /// panel directly below the reading sheet (see `WorkbenchDetailController`).
-/// The shell is throwaway: it is not a Herdr pane, it ends when the island
+/// The shell is throwaway: it is a plain SSH shell, it ends when the island
 /// closes, and it is never silently killed on selection changes — retargeting
 /// is an explicit button in the header.
 @MainActor

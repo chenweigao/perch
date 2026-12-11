@@ -227,7 +227,7 @@ configuration revision and has no automatic retry.
 - `scripts/build-tool-visibility-preview.sh --summary-duplicate` builds a separate
   native fixture using the production transcript and activity bar with an injected
   no-change model response. It checks active progress, the next stage, and turn end
-  without SSH, Herdr, model network calls, or real credentials.
+  without SSH, model network calls, or real credentials.
 - `python3 scripts/check-scroll-following.py` checks the production scroll path after
   a macOS build.
 
