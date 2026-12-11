@@ -1,8 +1,8 @@
 import Foundation
 
 public enum SessionKind: String, Codable, Sendable {
-    // terminal stays only for decoding hosts/sessions saved while Herdr panes
-    // existed; nothing produces it anymore.
+    // terminal stays only for decoding hosts/sessions saved while the remote
+    // terminal layer still existed (removed 2026-11-02); nothing produces it anymore.
     case terminal, kimi, omp, qoder, qoderintl, dsh, codex, claude, agy
     public var symbol: String {
         [Self.terminal: "terminal", .kimi: "sparkles", .omp: "bolt", .qoder: "curlybraces", .qoderintl: "curlybraces",

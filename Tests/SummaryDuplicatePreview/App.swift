@@ -58,7 +58,7 @@ private struct SummaryPreview: View {
             Text("继续此任务…").font(.title3).foregroundStyle(.secondary)
                 .padding(20).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 20))
-            Text("模型响应固定为 should_update=false；不连接 SSH、Herdr 或摘要服务。")
+            Text("模型响应固定为 should_update=false；不连接 SSH、远端或摘要服务。")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(24)
             .task {

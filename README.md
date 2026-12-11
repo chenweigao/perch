@@ -29,7 +29,7 @@ omits the system Liquid Glass blur, so the backdrop is approximated by a smooth 
 - **Start with the right context.** Choose a local or remote environment, search recent projects, and select model, reasoning effort and permissions before sending.
 - **A workspace for your tasks.** Group sessions, pin important work, archive finished conversations and return to your previous workspace.
 - **Know what needs you.** See running tasks, pending questions and results waiting to be read, plus Kimi's subagents (including their own transcripts), background tasks with their output tails, and the session's edit churn (+/− per file) in the activity bar.
-- **Keep your CLI workflow.** Use native chat for supported agents and Ghostty terminals for CLI sessions through Herdr.
+- **Keep your CLI workflow.** Use native chat for supported agents and a throwaway Ghostty shell over SSH for any other CLI.
 - **Inspect the work.** Read Markdown, source, images, PDF, tables and standalone HTML, then inspect Git changes alongside the conversation (experimental).
 - **Keep projects moving.** Project goals and outcomes, a floating companion, scoped search, revision-bound delivery records and one-time follow-ups. See [workspace workflows](docs/WORKSPACE.md) for limits and background behavior.
 - **Remote execution, local control.** Files and tools run on your server. Closing the Mac app leaves managed remote sessions running.
@@ -47,7 +47,7 @@ omits the system Liquid Glass blur, so the backdrop is approximated by a smooth 
 | Antigravity (`agy`) | ACP through the remote bridge | Native conversation |
 | DeepSeek Harness (dsh) | ACP through the remote bridge | Native conversation |
 | Codex | `codex app-server` JSON-RPC over stdio through the remote bridge | Native conversation |
-| Other CLI agents | Herdr + SSH | Terminal |
+| Other CLI agents | Plain SSH command line | Terminal island |
 
 Native integrations share the same conversation UI. Additional RPC, SDK or ACP
 adapters are welcome; arbitrary protocol compatibility is not automatic.
@@ -61,7 +61,8 @@ explicit next-turn option. Codex keeps its native thread ID and history, takes m
 and reasoning-effort choices from `model/list`, and surfaces every app-server approval
 or question for an explicit response. Qoder CN / Qoder / dsh / Claude Code support stopping and next-turn
 queueing. Pending messages appear in the conversation until runtime history confirms
-them. Existing Herdr sessions remain terminal sessions.
+them. Sessions saved while the terminal layer existed still decode as terminal
+sessions; nothing creates new ones.
 
 ## Download
 

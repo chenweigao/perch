@@ -15,7 +15,7 @@ func checkConnectivity() throws {
     precondition(localSession.id != remoteSession.id)
 
     var localHost = SSHHost(id: ExecutionEnvironment.localHostID, name: "Local", destination: "",
-                            enabledAgents: [.kimi, .codex], autoConnectHerdr: false)
+                            enabledAgents: [.kimi, .codex])
     localHost.localAgentPaths = ["kimi": "/path with spaces/kimi"]
     let restored = try JSONDecoder().decode(SSHHost.self, from: JSONEncoder().encode(localHost))
     precondition(restored.isLocal && restored.localAgentPaths == localHost.localAgentPaths)

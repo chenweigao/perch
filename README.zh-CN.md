@@ -29,7 +29,7 @@
 - **清楚开始任务**：选择本机或远端环境，搜索最近项目，在发送前选好模型、思考强度和权限。
 - **任务工作台**：会话归组、置顶、归档，重新打开后回到工作现场。
 - **集中处理**：看到哪些任务在运行、哪些在等你、哪些结果还没读，以及 Kimi 的子 Agent（含其自身过程）与后台任务状态和输出尾部。
-- **保留 CLI 工作流**：已适配的 Agent 使用原生对话，其他 CLI 通过 Herdr 使用 Ghostty 终端。
+- **保留 CLI 工作流**：已适配的 Agent 使用原生对话，其他 CLI 通过 SSH 打开一次性的 Ghostty 命令行。
 - **查看工作内容**：在对话旁查看远程文件与只读 Git diff（实验性）。
 - **远端执行，本地掌控**：文件与工具操作在服务器执行，关闭 Mac App 不会结束托管中的远端会话。
 - **明确的权限模式**：可按 Agent 设置默认值并在新建任务时覆盖，高风险模式需要再次确认；Kimi、Qoder 与 Claude Code 可从后续消息或轮次调整，OMP 与 Codex 在创建会话时固定。
@@ -46,7 +46,7 @@
 | Antigravity（agy） | 远端桥接 ACP | 原生对话 |
 | DeepSeek Harness（dsh） | 远端桥接 ACP | 原生对话 |
 | Codex | 远端桥接 `codex app-server` stdio JSON-RPC | 原生对话 |
-| 其他 CLI Agent | Herdr + SSH | 终端 |
+| 其他 CLI Agent | SSH 命令行 | 命令行面板 |
 
 原生接入共用对话组件。欢迎扩展 RPC、SDK 或 ACP 适配器；目前不宣称任意协议即插即用。
 已验证版本与恢复边界见 [Kimi](docs/KIMI.md)、[OMP / Qoder CN / Qoder / dsh / Codex / Claude Code / Antigravity](docs/NATIVE-AGENTS.md)。
@@ -55,7 +55,7 @@
 本机已接通 Kimi、Codex 与 Antigravity，其他 Agent 仍仅支持发现；见[本机 Agent](docs/LOCAL-AGENTS.md)。Kimi、远端 OMP 与 Codex 支持运行中即时引导，
 也可显式选择下一轮发送。Codex 沿用原生 thread ID 和历史，模型与思考强度来自 `model/list`；
 app-server 发起的每个审批与提问都会显示并等待明确回答，不会自动允许或静默拒绝。Qoder CN / Qoder / dsh /
-Claude Code 支持停止与下一轮消息排队；Herdr 中的现有会话继续使用终端。
+Claude Code 支持停止与下一轮消息排队；终端层存在时保存的会话仍按终端会话读取，不再新建。
 
 ## 下载
 

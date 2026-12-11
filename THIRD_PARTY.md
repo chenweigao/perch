@@ -5,8 +5,6 @@
   Includes Ghostty, MIT, Copyright Mitchell Hashimoto and Ghostty contributors.
   See the dependency's LICENSE and bundled notices for its terminal resources.
 - [MSDisplayLink](https://github.com/Lakr233/MSDisplayLink), MIT; resolved at 2.2.0.
-- [Herdr](https://github.com/herdrdev/herdr), Apache-2.0. Invoked on the remote
-  machine and used through its public API; no Herdr binary is bundled.
 - [Swift Markdown](https://github.com/swiftlang/swift-markdown), 0.8.0,
   Apache-2.0 with Swift Runtime Library Exception; parses native conversation replies.
 - [Mermaid](https://github.com/mermaid-js/mermaid), 11.12.1, MIT; renders

@@ -65,8 +65,6 @@
 "重新连接 Kimi" = "Reconnect Kimi";
 "原生对话" = "Native Conversations";
 "重新连接原生对话" = "Reconnect Native Conversations";
-"重新连接 Herdr" = "Reconnect Herdr";
-"断开 Herdr" = "Disconnect Herdr";
 "移除机器…" = "Remove Machine…";
 "远端持久托管" = "Hosted remotely";
 
@@ -113,7 +111,6 @@
 "可选" = "Optional";
 "添加并连接" = "Add & Connect";
 "新建远端终端" = "New Remote Terminal";
-"在 %@ 的 Herdr 中创建持久终端。进入后可运行 Kimi、OMP、Qoder 或 dsh CLI。" = "Creates a persistent terminal in Herdr on %@. Inside it you can run the Kimi, OMP, Qoder, or dsh CLI.";
 "工作区" = "Workspace";
 "目录" = "Directory";
 "名称" = "Name";
@@ -227,7 +224,6 @@
 "原生对话 · 状态未同步" = "Native Conversations · State not synced";
 "%@ 终端 · %@" = "%@ terminal · %@";
 "离线会话不计入上方数量；历史状态保留供参考。" = "Offline sessions are not counted above; their last known state is kept for reference.";
-"原生对话的审批与提问来自远端 Agent；终端状态由 Herdr 上报。待查看仅表示本轮有结果，不代表任务已经完成。" = "Approvals and questions in native conversations come from the remote agent; terminal state is reported by Herdr. To Review only means a result arrived, not that the task is finished.";
 "已查看" = "Reviewed";
 "关联原生对话与终端，记下共同目标和下一步。归组不共享对话上下文。" = "Link native conversations and terminals, and note the shared goal and next step. Grouping never shares conversation context.";
 "例如：推理仿真前端优化" = "e.g. Inference simulation frontend optimization";
@@ -562,7 +558,6 @@
 "继续后即可填写首个任务；机器、Agent、目录与模型会自动带入。" = "Continue to write your first task. The machine, agent, directory and model are carried over.";
 "缺少 Qoder SDK 或 Node.js。请安装桥接组件和 Node.js 后重试。" = "Qoder SDK or Node.js is missing. Install the bridge and Node.js, then retry.";
 "缺少 Claude Code SDK 或 Node.js。请安装桥接组件和 Node.js 后重试。" = "Claude Code SDK or Node.js is missing. Install the bridge and Node.js, then retry.";
-"请在远端安装并启动 Herdr，然后重新检查。" = "Install and start Herdr on the remote machine, then check again.";
 "请输入远端已存在且当前用户可访问的目录。" = "Enter an existing remote directory accessible to the current user.";
 "请输入远端项目的绝对路径。" = "Enter the absolute path of the remote project.";
 "运行环境" = "Runtime";
@@ -1420,14 +1415,10 @@
 "Restored after restart. Sync the receipt before retrying." = "Restored after restart. Sync the receipt before retrying.";
 "%lld pending messages are saved locally." = "%lld pending messages are saved locally.";
 "omp %@：RPC 命令存在性已实测，运行中注入与审批未实机验证" = "omp %@: RPC commands confirmed present; mid-turn injection and approvals not verified on a live runtime";
-"Herdr 未返回结果" = "Herdr returned no result.";
 "%@：%@" = "%@: %@";
-"Herdr 响应超过 16 MB" = "The Herdr response exceeds 16 MB.";
 "本地 socket 路径过长" = "The local socket path is too long.";
 "发送请求" = "Sending the request";
-"读取 Herdr 响应" = "Reading the Herdr response";
 "创建 socket" = "Creating a socket";
-"连接 Herdr" = "Connecting to Herdr";
 "Kimi 访问凭证失效，请重新连接。" = "The Kimi access credential is no longer valid. Reconnect.";
 "无法创建本地连接" = "Could not create a local connection.";
 "无法分配本地端口" = "Could not allocate a local port.";
@@ -1623,7 +1614,6 @@
 "跳过：%@" = "Skipped: %@";
 "失败：%@" = "Failed: %@";
 "恢复失败：%@" = "Restore failed: %@";
-"远端 Herdr 未运行，请先在远端终端启动 Herdr。" = "Herdr is not running on the remote machine. Start Herdr in a remote terminal first.";
 "SSH 隧道已退出" = "The SSH tunnel exited.";
 "SSH 转发建立超时" = "Timed out setting up SSH forwarding.";
 "请先连接远端" = "Connect to the remote machine first.";

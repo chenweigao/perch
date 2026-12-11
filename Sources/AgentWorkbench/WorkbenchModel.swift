@@ -1204,7 +1204,7 @@ final class WorkbenchModel {
         let enabled = kinds.filter { LocalAgentDiscovery.supported.contains($0) && localAgents[$0]?.executablePath != nil }
         guard !enabled.isEmpty else { throw WorkbenchError(L("请选择已检测到的本机 Agent")) }
         var host = SSHHost(id: ExecutionEnvironment.localHostID, name: L("本机"), destination: "",
-                           enabledAgents: enabled, autoConnectHerdr: false)
+                           enabledAgents: enabled)
         host.localAgentPaths = Dictionary(uniqueKeysWithValues: enabled.compactMap { kind in
             localAgents[kind]?.executablePath.map { (kind.rawValue, $0) }
         })

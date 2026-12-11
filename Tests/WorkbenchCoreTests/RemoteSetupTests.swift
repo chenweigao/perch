@@ -22,10 +22,15 @@ func checkRemoteSetup() async throws {
     let old = Data("{\"id\":\"\(id)\",\"name\":\"Existing\",\"destination\":\"fixture\"}".utf8)
     let legacy = try JSONDecoder().decode(SSHHost.self, from: old)
     precondition(legacy.id == id && legacy.enabledAgents == RemoteSetup.agents && legacy.kimiPort == 58627)
-    precondition(legacy.autoConnectSSH && legacy.autoConnectHerdr)
+    precondition(legacy.autoConnectSSH)
+    // Hosts saved while the removed Herdr auto-connect field existed still decode:
+    // the unknown key is ignored instead of failing the whole saved host list.
+    let withRemovedField = Data("{\"id\":\"\(id)\",\"name\":\"Existing\",\"destination\":\"fixture\",\"autoConnectHerdr\":false}".utf8)
+    let decodedWithRemovedField = try JSONDecoder().decode(SSHHost.self, from: withRemovedField)
+    precondition(decodedWithRemovedField.id == id && decodedWithRemovedField.autoConnectSSH)
     let host = SSHHost(id: id, name: "Kimi only", destination: "fixture", enabledAgents: [.kimi],
                        kimiPort: 60123, kimiTokenPath: "~/custom token/credential",
-                       autoConnectSSH: false, autoConnectHerdr: false)
+                       autoConnectSSH: false)
     let restored = try JSONDecoder().decode(SSHHost.self, from: JSONEncoder().encode(host))
     precondition(restored == host && restored.hasNativeAgents)
     // Hosts saved before managed mode keep connecting to the service the user runs.

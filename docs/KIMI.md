@@ -51,7 +51,7 @@ Kimi Code 现已与其他原生 Agent（OMP、Qoder CN、Qoder、DeepSeek、Code
 使用系统字体、原生文本选择和代码复制。Markdown 支持行内样式、基础标题、围栏代码和表格；图表、完整文件差异和独立产物面板尚未验收。
 外部 URL 图片及任意远端 path 不自动下载。视频附件不内嵌播放。
 草稿和待发附件当前只保留于本次 App 进程；置顶会话、打开的工作现场、所选会话和任务组一并保存。
-归组只建立本地关联，不把对话内容发送给另一个会话，也不把 Kimi 的工具终端当成 Herdr 会话。
+归组只建立本地关联，不把对话内容发送给另一个会话，也不把 Kimi 的工具终端当成独立的终端会话。
 
 参考：[官方服务 API](https://moonshotai.github.io/kimi-code/en/reference/server-api.html)、
 [官方源码](https://github.com/MoonshotAI/kimi-code)。具体字段以运行服务的 OpenAPI、AsyncAPI 及已安装 2.0.2 实现验证。

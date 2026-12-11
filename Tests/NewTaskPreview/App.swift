@@ -13,8 +13,8 @@ import WorkbenchCore
 
     init() {
         let host = SSHHost(id: ExecutionEnvironment.localHostID, name: "本机预览", destination: "", enabledAgents: [.kimi, .omp, .codex],
-                           autoConnectSSH: false, autoConnectHerdr: false)
-        let remote = SSHHost(name: "远程预览", destination: "fixture.invalid", enabledAgents: [.kimi, .codex], autoConnectSSH: false, autoConnectHerdr: false)
+                           autoConnectSSH: false)
+        let remote = SSHHost(name: "远程预览", destination: "fixture.invalid", enabledAgents: [.kimi, .codex], autoConnectSSH: false)
         UserDefaults.standard.set(try? JSONEncoder().encode([host, remote]), forKey: "hosts")
         let directory = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("new-task-fixture").path
         UserDefaults.standard.set(directory, forKey: "new.cwd.\(host.id.uuidString)")
@@ -44,7 +44,7 @@ import WorkbenchCore
         }.defaultSize(width: ProcessInfo.processInfo.environment["PERCH_PREVIEW_NARROW"] == "1" ? 620 : 1100, height: 760)
         Window("项目选择预览", id: "project-picker") {
             VStack {
-                NewTaskDirectoryPicker(host: SSHHost(id: ExecutionEnvironment.localHostID, name: "本机预览", destination: "", enabledAgents: [.kimi], autoConnectSSH: false, autoConnectHerdr: false),
+                NewTaskDirectoryPicker(host: SSHHost(id: ExecutionEnvironment.localHostID, name: "本机预览", destination: "", enabledAgents: [.kimi], autoConnectSSH: false),
                     cwd: $selectedDirectory, recent: ["/opt/demo/perch", "/opt/demo/perch-docs", "/opt/demo/agent-service"]) {}
                 Text(selectedDirectory).font(.caption).padding(.bottom)
             }.preferredColorScheme(.light)
