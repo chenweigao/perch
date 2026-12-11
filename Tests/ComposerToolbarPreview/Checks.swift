@@ -173,7 +173,8 @@ private func checkLayout(_ label: String) throws {
 func runToolbarChecks() async {
     let agent = ProcessInfo.processInfo.environment["COMPOSER_PREVIEW_AGENT"] ?? "kimi"
     let newTask = ProcessInfo.processInfo.environment["COMPOSER_PREVIEW_NEW_TASK"] == "1"
-    var result: [String: Any] = ["agent": agent, "status": "failed"]
+    let unavailable = ProcessInfo.processInfo.environment["COMPOSER_PREVIEW_UNAVAILABLE"] == "1"
+    var result: [String: Any] = ["agent": agent, "newTask": newTask, "unavailable": unavailable, "status": "failed"]
     do {
         for _ in 0..<100 {
             if ToolbarProbe.controls["model"]?.window != nil { break }
@@ -189,8 +190,8 @@ func runToolbarChecks() async {
         try await pause()
         try checkLayout("wide Chinese")
         let panel = try await openPanel(main)
-        if agent == "claude" && !newTask {
-            try expect(!views(panel.contentView!).contains { $0 is NSTextField }, "Existing Claude sessions must keep model controls read-only")
+        if unavailable {
+            try expect(!views(panel.contentView!).contains { $0 is NSTextField }, "A runtime without model controls must keep them read-only")
             try await closePanel(panel)
         } else {
             try await closePanel(panel)
@@ -226,7 +227,7 @@ func runToolbarChecks() async {
         let englishPanel = try await openPanel(main)
         try await closePanel(englishPanel)
         try await press("english")
-        if agent != "claude" || newTask {
+        if !unavailable {
             let reset = try await openPanel(main)
             try await chooseModel("Reasoner", in: reset)
             try expect(ToolbarProbe.selection == "fixture/reasoner|xhigh", "Switching models must preserve a supported effort")

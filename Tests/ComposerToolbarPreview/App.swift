@@ -37,7 +37,10 @@ private struct ToolbarPreview: View {
     private var canSend: Bool { !offline && !stopping && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var newTask: Bool { ProcessInfo.processInfo.environment["COMPOSER_PREVIEW_NEW_TASK"] == "1" }
     private var combinedPicker: Bool { ProcessInfo.processInfo.environment["COMPOSER_PREVIEW_COMBINED"] != "0" }
-    private var usesRuntimeDefault: Bool { [.qoder, .qoderintl].contains(selectedProvider) || (newTask && selectedProvider == .claude) }
+    // No native agent is read-only any more, so the picker state that used to belong to
+    // an existing Claude session is driven by the environment instead of a provider.
+    private var unavailable: Bool { ProcessInfo.processInfo.environment["COMPOSER_PREVIEW_UNAVAILABLE"] == "1" }
+    private var usesRuntimeDefault: Bool { [.qoder, .qoderintl, .claude].contains(selectedProvider) }
     private var disabledReason: String? {
         if offline { return L("连接恢复后可修改设置。") }
         if running { return L("任务运行中，完成或停止后可修改。") }
@@ -103,7 +106,7 @@ private struct ToolbarPreview: View {
                         .background(ToolbarButtonProbe(id: "add"))
                     ComposerModelPicker(models: emptyModels ? [] : models, modelID: model, thinking: effort,
                                         disabledReason: disabledReason,
-                                        unavailableReason: selectedProvider == .claude && !newTask ? L("此 Agent 暂不支持模型与思考设置。") : nil,
+                                        unavailableReason: unavailable ? L("此 Agent 暂不支持模型与思考设置。") : nil,
                                         sessionModel: "fixture/reasoner", usesSessionModel: usesSessionModel, onUseSessionModel: {
                                             usesSessionModel = true; model = "fixture/reasoner"; effort = models[0].resolve(effort)
                                         }, layout: combinedPicker ? .combined : .split, usesDefaultModel: usesRuntimeDefault && model.isEmpty,
