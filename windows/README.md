@@ -6,7 +6,7 @@ Agent sessions** on a remote Linux dev machine, from Windows 10/11 x64.
 This is an independent client added under `windows/`. It does **not** port the macOS
 SwiftUI UI, does **not** modify any Swift or `remote/` source, and copies nothing from
 herdrm. It talks to the same remote bridge as the macOS client —
-`remote/native-agent-service.py` (bridge protocol **v10**) — over an SSH loopback forward.
+`remote/native-agent-service.py` (bridge protocol **v20**) — over an SSH loopback forward.
 
 > **Scope of this MVP.** Connect to an already-running bridge, list sessions, open a
 > session, load and incrementally stream its messages, page back through older history,
@@ -26,7 +26,8 @@ There is **no Windows GUI, no real `ssh.exe`, and no remote bridge** on that hos
 
 **Actually run and passing (this host, Linux):**
 
-- `windows/scripts/Test.ps1` — **127 core tests pass** (`dotnet test`). The core library
+- `windows/scripts/Test.ps1` — the core suite passes (`dotnet test`); CI reports **173 core
+  tests** (`Perch.Core.Tests`, net8.0) on both its Linux and its Windows job. The core library
   has no WPF/Windows dependency, so the protocol, SSH-argument, transcript-merge,
   session-state, and secret-handling tests run natively on Linux.
 - `windows/scripts/Build.ps1` — the whole solution builds clean (0 warnings, `TreatWarningsAsErrors`
@@ -55,7 +56,8 @@ The CI workflow (`.github/workflows/windows-client.yml`) has two jobs:
 - `ubuntu-24.04` regenerates the Unix bridge fixtures, checks for drift, runs the core
   tests and cross-builds/publishes win-x64.
 - `windows-2022` runs those core tests plus WPF ViewModel regressions on a real STA
-  dispatcher, then builds and publishes a self-contained win-x64 client.
+  dispatcher (CI reports **13** `Perch.App.Tests`), then builds and publishes a
+  self-contained win-x64 client.
 
 The WPF tests control HTTP/SSH dependencies. They cover edits during a pending send,
 unchanged/failed sends, switching/disconnecting before a reply, cleanup before
@@ -78,7 +80,7 @@ windows/
   Perch.Windows.sln
   global.json                      # pins the SDK band (.NET 8)
   src/Perch.Core/                  # portable: protocol, SSH argv, transport, state, secrets
-    Protocol/Models.cs             #   wire records for bridge v10 + JSON options
+    Protocol/Models.cs             #   wire records for bridge v20 + JSON options
     Bridge/BridgeClient.cs         #   route builders + typed calls
     Ssh/SshCommand.cs              #   argv builder, POSIX quoting, ssh locator
     Ssh/SshTunnel.cs               #   loopback-forward lifecycle (kill = local only)
@@ -96,6 +98,8 @@ windows/
     fixtures/*.json                # real bridge output (regenerate, don't hand-edit)
   tools/generate-fixtures.py       # derives fixtures from remote/native-agent-service.py
   scripts/{Common,Build,Test,Publish}.ps1
+  scripts/acceptance.py            # walks the manual acceptance steps, writes a record
+  acceptance/RECORD-TEMPLATE.md    # record skeleton; runs land in acceptance/<date>.md
 ```
 
 `Perch.Core` is deliberately WPF-free and Windows-API-free except behind interfaces
@@ -105,14 +109,14 @@ marshals controller callbacks onto the WPF dispatcher.
 
 ---
 
-## Protocol mapping (bridge v10 → client)
+## Protocol mapping (bridge v20 → client)
 
 Every route below is what `remote/native-agent-service.py` actually serves; the response
 shapes are the ones in `windows/tests/.../fixtures/`, generated from that file.
 
 | Client action | HTTP | Notes |
 |---|---|---|
-| Verify connection | `GET /health` | `version` must equal `SERVICE_VERSION` (12). Older → “update the bridge”; newer → “update Perch”. Also reads `implementation`/`startedAt`. |
+| Verify connection | `GET /health` | `version` must equal `SERVICE_VERSION` (20) — the gate is **exact equality**, not a minimum: older → “update the bridge”, newer → “update Perch”. Also reads `implementation`/`startedAt`/`pid`; `watch` and the optional `local*Binary` fields are ignored. |
 | List sessions | `GET /sessions` | `SessionSummary[]`; sorted newest-`updated` first for the sidebar. |
 | Open a session | `GET /sessions/{id}?turns=25` | First paged read establishes `history.epoch/start/total`. |
 | Load an older page | `GET /sessions/{id}?epoch={e}&turns=50&before={n}` | `before` is the held `history.start`; the bridge refuses a stale `epoch` with 400. The page is **prepended only** when its `history.end` equals the held `start` and its message count fills exactly that gap — otherwise nothing is appended and the first page is re-read. |
@@ -123,9 +127,19 @@ shapes are the ones in `windows/tests/.../fixtures/`, generated from that file.
 | Cancel turn | `POST /sessions/{id}/abort` `{turnId}` | `turnId` must match the live turn or the bridge answers “轮次已变化”. **Distinct from disconnect.** |
 | Answer a pending request | `POST /sessions/{id}/answer` | Body is derived from the request's own shape (`allow` / `value` / `cancelled` / `answers` / `planRevision`+`decision`); a decision that does not belong to that shape is refused before anything is sent. |
 
-That is the whole surface the MVP uses. The bridge also serves `/models` and `/setup`;
-this client deliberately does not call them, so it carries no route builders or decoders
-for them.
+That is the whole surface the MVP uses. The bridge also serves `GET /setup`, `GET /watch`
+(a long poll this client does not need — it polls `revision` itself), `GET /models`,
+`POST /sessions` (create), `GET /sessions/{id}/subagents/{id}`,
+`POST /sessions/{id}/subagents/{id}/stop`, and the actions `queue`, `model`, `permission`,
+`thinking`, `command`, `archive` and `delete`. This client deliberately calls none of them,
+so it carries no route builders or decoders for them.
+
+**Payload members this client does not model are ignored, not rejected.** `System.Text.Json`
+skips unknown members, so a v20 bridge passes the version gate while these stay invisible to
+the UI: `stalled`/`stalledSince` (a silent ACP runtime, v16), `queued`/`queuePaused` and the
+snapshot's `queue[]` (the next-turn queue, v18), `commands[]`/`commandResult` (runtime slash
+commands, v19), and the snapshot's `subagents[]`. “Known gaps” says what that costs the
+reader.
 
 **Auth.** `Authorization: Bearer <token>` on every request. The bridge compares it in
 constant time (`hmac.compare_digest`) and answers **401** otherwise. The client treats 401
@@ -237,13 +251,20 @@ dotnet test tests/Perch.App.Tests/Perch.App.Tests.csproj -c Release
 On a real Windows 10/11 x64 machine with a reachable Linux dev host that has a running
 bridge:
 
-`windows/scripts/acceptance.py` walks these nine steps in order, asks for a verdict per
-step, and writes a record to `windows/acceptance/<date>.md` from
+`windows/scripts/acceptance.py` drives **nine** of the steps below in order, asks for a verdict
+per step, and writes a record to `windows/acceptance/<date>.md` from
 `windows/acceptance/RECORD-TEMPLATE.md`. It first runs two pre-flight checks: the client
 and bridge protocol constants must agree, and the WPF lifecycle tests must pass. A step
 that was not run is recorded as `unverified` and the run exits 3 — an unverified step is
 never reported as a pass, and on a machine without Windows every manual step comes back
-`unverified`. Exit 0 means every step passed, 1 means something failed.
+`unverified`. Exit 0 means every step it drove passed, 1 means something failed, and 2 means
+the README no longer lists a step title the script drives.
+
+**Step 5 (page backwards) is not driven by the script.** History paging was added after the
+script was written, so the script still walks the nine original steps and numbers them in its
+own order — its “Send” is step 5 where the README's is step 6. Until the script learns the
+paging step, run it by hand and write the verdict into the record yourself: a record the
+script produced can otherwise read as a full pass without paging ever having been looked at.
 
 ```powershell
 python windows/scripts/acceptance.py --operator "your name"
@@ -284,8 +305,19 @@ python windows/scripts/acceptance.py --operator "your name"
 
 ## Known gaps / limitations
 
-- **No session creation, model switch, archive, delete, subagents, or attachments** — the
-  bridge supports them, this MVP intentionally does not surface them.
+- **No session creation, model or effort switch, permission-mode change, slash command,
+  next-turn queue, archive, delete, subagents, or attachments** — the bridge serves all of
+  them (`POST /sessions`, `…/model`, `…/thinking`, `…/permission`, `…/command`, `…/queue`,
+  `…/archive`, `…/delete`, `…/subagents/{id}/stop`, and attachments on `prompt`); this MVP
+  intentionally surfaces none of them.
+- **A stalled runtime looks merely busy.** The bridge reports a silent ACP runtime as
+  `stalled`/`stalledSince` (v16) and bumps the revision so a poller notices; this client
+  decodes neither field, so such a session shows no sign of it. **取消回合** still stops it —
+  the bridge settles a stalled turn locally — as long as the held `turnId` still matches, as
+  for any abort.
+- **A parked next-turn queue is invisible and unmanaged.** `queued`/`queuePaused`/`queue[]`
+  (v18) are not decoded and `POST …/queue` is never called, so messages waiting behind a
+  paused queue show nothing here; resume or cancel them from the macOS client or the bridge.
 - **Paging backwards is manual, one page per click.** **加载更早的记录** appears only while
   `history.start > 0`; there is no infinite scroll and no page-size control, and the
   transcript holds every page it has read (the bridge caps a single older page at 500
