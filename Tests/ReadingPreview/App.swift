@@ -17,6 +17,7 @@ struct ReadingPreviewApp: App {
 }
 private struct ReadingPreview: View {
     @State private var follow = true
+    @State private var conversationScroll = ConversationScrollController()
     @State private var scenario = 0
     @State private var model = ""
     @State private var narrow = false
@@ -139,9 +140,9 @@ private struct ReadingPreview: View {
                 .object(["provider": .string("demo-b"), "model": .string("demo-b/kimi-example")])]), selection: $model)
                 .padding(.bottom, 12)
             Divider()
-            ScrollViewReader { proxy in
-            ConversationScrollView(showsScrollIndicator: !follow, onScroll: { follow = $0 }, onContentSizeChange: {
-                if follow { proxy.scrollTo("bottom", anchor: .bottom) }
+            Group {
+            ConversationScrollView(showsScrollIndicator: !follow, controller: conversationScroll, onScroll: { follow = $0 }, onContentSizeChange: {
+                if follow { conversationScroll.scrollTo("bottom", anchor: .bottom) }
             }, onNearTop: {
                 if !follow, historyPages < 2, scenario == 7 || scenario == 8 { historyPages += 1 }
             }) {
@@ -163,11 +164,11 @@ private struct ReadingPreview: View {
                         }
                         ConversationTranscript(messages: scenarioMessages, sessionId: "fixture", isRunning: scenario == 1 || scenario == 3 || scenario == 6)
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: 1).conversationScrollAnchor("bottom")
             }.frame(maxWidth: narrow ? 492 : .infinity)
-                .task(id: scenario) { await Task.yield(); proxy.scrollTo("bottom", anchor: .bottom) }
+                .task(id: scenario) { await Task.yield(); conversationScroll.scrollTo("bottom", anchor: .bottom) }
                 .overlay(alignment: .bottomTrailing) {
-                    ReturnToLatestButton(isVisible: !follow) { follow = true; proxy.scrollTo("bottom", anchor: .bottom) }
+                    ReturnToLatestButton(isVisible: !follow) { follow = true; conversationScroll.scrollTo("bottom", anchor: .bottom) }
                         .padding(.trailing, 40).padding(.bottom, 10)
                 }
             }

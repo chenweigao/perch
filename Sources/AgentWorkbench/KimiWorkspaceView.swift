@@ -402,6 +402,7 @@ private struct KimiTimeline<Bar: View>: View {
     @ViewBuilder let bar: Bar
     @State private var appActive = NSApp.isActive
     @State private var follow = true
+    @State private var conversationScroll = ConversationScrollController()
     private var readingKey: String { "\(connection.host.id):kimi:\(connection.conversation?.snapshot.session.id ?? "")" }
     private var readingRevision: String { "\(connection.conversation?.lastSeq ?? 0):\(connection.conversation?.live?.assistantUTF16Length ?? 0)" }
     private var hasNewReply: Bool { ConversationReadingMemory.shared.seenRevision[readingKey] != readingRevision }
@@ -419,9 +420,9 @@ private struct KimiTimeline<Bar: View>: View {
         let waitingRequest = connection.conversation.flatMap {
             TurnRequest.kimi(approvals: $0.snapshot.pendingApprovals, questions: $0.snapshot.pendingQuestions)
         }
-        ScrollViewReader { proxy in
-            ConversationScrollView(showsScrollIndicator: !follow, onScroll: { if follow || $0 { ConversationReadingMemory.shared.seenRevision[readingKey] = readingRevision }; follow = $0; ConversationReadingMemory.shared.following[readingKey] = $0 }, onContentSizeChange: {
-                if ConversationReadingMemory.shared.following[readingKey] ?? true { proxy.scrollTo("bottom", anchor: .bottom) }
+        Group {
+            ConversationScrollView(showsScrollIndicator: !follow, controller: conversationScroll, onScroll: { if follow || $0 { ConversationReadingMemory.shared.seenRevision[readingKey] = readingRevision }; follow = $0; ConversationReadingMemory.shared.following[readingKey] = $0 }, onContentSizeChange: {
+                if ConversationReadingMemory.shared.following[readingKey] ?? true { conversationScroll.scrollTo("bottom", anchor: .bottom) }
             }, onNearTop: {
                 if ConversationReadingMemory.shared.following[readingKey] == false { connection.loadOlder() }
             }, showsReturnToLatest: !follow, hasNewReply: hasNewReply,
@@ -429,7 +430,7 @@ private struct KimiTimeline<Bar: View>: View {
                 follow = true
                 ConversationReadingMemory.shared.following[readingKey] = true
                 ConversationReadingMemory.shared.seenRevision[readingKey] = readingRevision
-                proxy.scrollTo("bottom", anchor: .bottom)
+                conversationScroll.scrollTo("bottom", anchor: .bottom)
             }) {
                 if let c = connection.conversation {
                     if c.hasOlder {
@@ -470,7 +471,7 @@ private struct KimiTimeline<Bar: View>: View {
                     }
                     KimiQueuedMessages(connection: connection, sessionID: c.snapshot.session.id)
                     if let notice = c.notice { Text(notice).font(.system(size: ReplyStyle.labelSize)).foregroundStyle(WorkbenchTheme.Status.attention).textSelection(.enabled) }
-                    Color.clear.frame(height: 1).id("pending-interactions")
+                    Color.clear.frame(height: 1).conversationScrollAnchor("pending-interactions")
                     ForEach(c.snapshot.pendingApprovals) { approval in
                         VStack(alignment: .leading, spacing: 12) {
                             Label("需要你的确认", systemImage: "hand.raised").font(.system(size: WorkbenchTheme.Typography.title, weight: .semibold)).foregroundStyle(WorkbenchTheme.Status.attention)
@@ -484,7 +485,7 @@ private struct KimiTimeline<Bar: View>: View {
                     }
                     ForEach(c.snapshot.pendingQuestions) { question in KimiQuestionView(question: question, connection: connection) }.id(c.snapshot.session.id)
                 }
-                Color.clear.frame(height: 1).id("bottom")
+                Color.clear.frame(height: 1).conversationScrollAnchor("bottom")
             } bar: {
                 bar
             }
@@ -499,14 +500,14 @@ private struct KimiTimeline<Bar: View>: View {
                 if (notice.object as? ConversationFindTarget)?.session == readingKey { follow = false }
             }
             .onChange(of: activityReview) { _, _ in
-                follow = false; ConversationReadingMemory.shared.following[readingKey] = false; proxy.scrollTo("pending-interactions", anchor: .top)
+                follow = false; ConversationReadingMemory.shared.following[readingKey] = false; conversationScroll.scrollTo("pending-interactions", anchor: .top)
             }
             .task(id: connection.conversation?.snapshot.session.id) {
                 // Keep the scroll host across session changes; reset the user
                 // follow preference when the newly selected conversation arrives.
                 follow = ConversationReadingMemory.shared.following[readingKey] ?? true
                 await Task.yield()
-                if !Task.isCancelled && follow { proxy.scrollTo("bottom", anchor: .bottom) }
+                if !Task.isCancelled && follow { conversationScroll.scrollTo("bottom", anchor: .bottom) }
             }
         }
     }
