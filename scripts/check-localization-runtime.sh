@@ -15,4 +15,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 swiftc -target "$(uname -m)-apple-macosx26.0" -swift-version 5 Sources/WorkbenchCore/Localization.swift Tests/LocalizationChecks/main.swift -o "$app/Contents/MacOS/LocalizationChecks"
-"$app/Contents/MacOS/LocalizationChecks"
+# The bundle is launched as an app, so it needs a signature like every other launch here.
+codesign --force --sign - "$app"
+# LocalizationChecks traps on a failed precondition, and a host kill leaves no verdict:
+# the runner keeps those apart (1 = failed, 3 = never ran) so a kill is never a pass.
+python3 scripts/check-run-outcome.py --label "LocalizationChecks" --timeout 60 \
+    -- "$app/Contents/MacOS/LocalizationChecks"
