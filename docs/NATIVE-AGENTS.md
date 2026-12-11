@@ -95,13 +95,22 @@ OMP、Qoder、Claude 与 dsh 的归档只属于远端工作台目录，删除工
 - `request_user_input_async` 不发反向请求：codex 0.162 把它作为一条带 `delivery:"async"` 与 `questions:[{title, options:[字符串]}]` 的 `agentMessage` 条目发出，工具立即返回。桥接把带 `questions` 的主线程 `agentMessage` 变成 `AskUserQuestion` 交互卡片（`asyncQuestion: true`，id 为 `codex-asyncq:<条目 id>`），文字照常进对话流；历史回填不复活提问。回答时桥接把各题答案包进 `<send_user_message_question_reply>[{questionItemId, question, answer}]</send_user_message_question_reply>`，作为普通用户消息发出（轮次运行中走 `turn/steer`，否则 `turn/start`）；`questionItemId` 即该条目的 id。提问不随 `turn/completed` 清除，任一非信封的后续消息把它全部撤下。信封消息在对话流与历史里显示为「> 问题 + 答案」的引用形式。
 - `thread/name/updated` 把运行时为线程生成的名字同步为会话标题。
 
+### ACP 无响应（native service v16）
+
+ACP 请求没有超时：`session/prompt` 的应答就是整轮结束的信号。运行时不再应答时，这一轮会一直停在运行中，既不失败也没有结果，停止也等不到回执。桥接自己计时，并把这种情况作为状态上报，而不是判成失败：
+
+- **判定**：仍有未应答的请求，且自上次收到任何帧起超过 `PERCH_ACP_STALL_SECONDS`（默认 180 秒）没有新帧时，会话在 `summary()` 与 `snapshot()` 里上报 `stalled: true` 与 `stalledSince`（沉默开始的墙钟时间），并自行推进 `revision`，轮询客户端不会因为「无变化」而看不到。等待用户审批或提问的轮次不算无响应：此时运行时是在等用户。运行时只要再说任何一句话，状态立即恢复，轮次照常结束。
+- **停止**：无响应时停止不再等待运行时应答 `session/cancel`——那条通知永远等不到回执，写它还可能卡在一个不再读取的运行时上。桥接本地结清这一轮（`cancelled`、`turnState: stopped`），把该轮尚未应答的请求标记为已放弃，运行时随后才到的迟到应答直接丢弃，不会复活用户已经停掉的轮次；随后结束该运行时进程（SIGTERM，无视则 SIGKILL），下一条消息重新拉起并按保存的会话 ID 恢复，运行时若已丢失该会话会在握手处明确报错。
+- **仍在应答的轮次不受影响**：停止照旧发 `session/cancel` 并等待运行时的应答，轮次状态与统计不变。
+- Mac 侧栏把这类会话显示为「无响应」，仍归入运行中，不进失败或待查看队列。
+
 ## 运行中引导
 
 OMP 运行中使用 `steer` RPC，Codex 使用 `turn/steer`；菜单都可改选“下一轮发送”。需要同步更新 Mac 客户端和远端桥接脚本；客户端仅在服务端会话声明 `steer` 能力时提供引导。Qoder CN / Qoder / dsh / Claude Code 继续使用下一轮队列。
 
 消息发送后在会话正文显示完整文字和状态。RPC 确认只表示已接收；观察到运行时的 user message 回显后才合并到历史。引导不会替换当前 turnId，停止仍针对当前任务。失败或未确认的消息保持可见，不自动重放。
 
-更新桥接文件后，已运行的服务仍是旧代码；下一次检查会读取会话状态，仅在没有运行中任务、待审批请求和异步命令时自动替换旧服务，不会为了升级中断已有任务。等待期间（`--ensure` 返回 `restartPending`）客户端不再离线报错：对明确核实兼容的协议组合（当前为 v12↔v13、v14 向 v15 过渡，以及同版本仅源码指纹不同的刷新），连接继续经由旧进程读写，侧栏环境行显示「桥接更新待生效 · N 个任务运行中」，并周期重探；任务全部结束后自动切到新服务，目录、选中的会话与对话现场保持不变。agy 需 v15 起；旧桥继续服务既有 Agent，不能创建 agy 会话。不兼容的旧协议仍按版本门禁拒绝，保留上次成功目录为离线状态，不读写。
+更新桥接文件后，已运行的服务仍是旧代码；下一次检查会读取会话状态，仅在没有运行中任务、待审批请求和异步命令时自动替换旧服务，不会为了升级中断已有任务。等待期间（`--ensure` 返回 `restartPending`）客户端不再离线报错：对明确核实兼容的协议组合（当前为 v12↔v13、v14 向 v15 过渡、v15 向 v16 过渡，以及同版本仅源码指纹不同的刷新），连接继续经由旧进程读写，侧栏环境行显示「桥接更新待生效 · N 个任务运行中」，并周期重探；任务全部结束后自动切到新服务，目录、选中的会话与对话现场保持不变。agy 需 v15 起；旧桥继续服务既有 Agent，不能创建 agy 会话。不兼容的旧协议仍按版本门禁拒绝，保留上次成功目录为离线状态，不读写。
 
 ## 接入检查
 
@@ -160,4 +169,4 @@ Codex 的 reviewer 始终为 `user`，四档映射如下：
 
 Perch 不修改远端 `config.toml`，也不会在恢复时放宽会话权限。旧 Codex 默认值 `ask`、`auto-review` 安全迁移为 `workspace-ask`，`full-access` 保留。管理策略或运行时不接受所选权限时，错误仍通过任务错误通道展示，不自动降级或放宽。
 
-权限字段及 Codex 参数已对照当前运行时协议；Codex 权限需 native service v3 起，Claude Code 附件需 v5 起，Codex 附件需 v6 起，Claude Code 子 Agent 需 v7 起，Claude Agent SDK 0.3.302 需 v8 起，Codex 子线程需 v9 起，Qoder 双区模型目录与切换需 v10 起，Claude 模型目录与创建时 effort 需 v11 起，Antigravity 需 v15 起，服务升级应等待活跃任务结束。Codex 官方语义见 [Sandbox](https://learn.chatgpt.com/docs/sandboxing)。
+权限字段及 Codex 参数已对照当前运行时协议；Codex 权限需 native service v3 起，Claude Code 附件需 v5 起，Codex 附件需 v6 起，Claude Code 子 Agent 需 v7 起，Claude Agent SDK 0.3.302 需 v8 起，Codex 子线程需 v9 起，Qoder 双区模型目录与切换需 v10 起，Claude 模型目录与创建时 effort 需 v11 起，Antigravity 需 v15 起，ACP 无响应上报与本地停止需 v16 起，服务升级应等待活跃任务结束。Codex 官方语义见 [Sandbox](https://learn.chatgpt.com/docs/sandboxing)。

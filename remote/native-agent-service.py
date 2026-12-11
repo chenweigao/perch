@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 15
+SERVICE_VERSION = 16
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -49,6 +49,11 @@ CODEX_BACKFILL_RETRY = 30.0
 # hold thousands of tool/thinking entries, and shipping all of them at once makes
 # opening a long session take seconds on a slow link.
 SNAPSHOT_PAGE_MESSAGES = 500
+# ACP has no request timeout: session/prompt settles only when the whole turn does, so
+# a runtime that stops answering leaves the turn busy with nothing to show. Silence
+# this long while a request is outstanding is reported as state, never as a failed turn.
+try: ACP_STALL_SECONDS = max(1.0, float(os.environ.get('PERCH_ACP_STALL_SECONDS', '180')))
+except ValueError: ACP_STALL_SECONDS = 180.0
 
 def source_fingerprint(path=None):
     """Identity of the code a service is executing. SERVICE_VERSION is bumped by
@@ -69,7 +74,7 @@ def watch_revision():
         parts=[]
         for s in SESSIONS.values():
             st=s.state
-            parts.append((st['id'],st.get('revision',0),st.get('updated'),st.get('busy'),st.get('archived'),st.get('completed'),st.get('turnId'),st.get('turnState'),st.get('error'),st.get('title'),len(st.get('interactions') or ()),tuple(sorted((r.get('id'),r.get('status')) for r in (st.get('requests') or {}).values()))))
+            parts.append((st['id'],st.get('revision',0),st.get('updated'),st.get('busy'),st.get('archived'),st.get('completed'),st.get('turnId'),st.get('turnState'),st.get('error'),st.get('title'),len(st.get('interactions') or ()),bool(st.get('stalled')),tuple(sorted((r.get('id'),r.get('status')) for r in (st.get('requests') or {}).values()))))
         return format(hash(tuple(parts)) & 0xffffffffffffffff,'x')
 MODELS = None
 CODEX_MODELS = None
@@ -1591,18 +1596,40 @@ class ACPSessionAdapter:
         self.pending = {}; self.next_id = 0; self.pending_prompt = None
         self.blocks = {}; self.permission_options = {}
         self.live_id = None; self.stream_seq = 0; self.tools = {}; self.syncing = False; self.pending_config_syncs = 0
+        # Requests carry no timeout, so the bridge keeps its own clock: when each
+        # request went out, when the runtime last said anything, and which wire ids
+        # belong to a turn that was already settled locally.
+        self.sent_at = {}; self.last_frame_at = None; self.abandoned = set()
 
     def reset(self):
         self.pending = {}; self.next_id = 0; self.pending_prompt = None
         self.blocks = {}; self.permission_options = {}
         self.live_id = None; self.stream_seq = 0; self.tools = {}; self.syncing = False; self.pending_config_syncs = 0
+        self.sent_at = {}; self.last_frame_at = None; self.abandoned = set()
     def request(self, method, params, kind):
         self.next_id += 1
         request_id = self.next_id
         self.pending[request_id] = kind
+        self.sent_at[request_id] = time.monotonic()
         if kind == 'set_config': self.pending_config_syncs += 1
         self.session.send({'jsonrpc':'2.0','id':request_id,'method':method,'params':params})
         return request_id
+    def silence_started(self):
+        """Monotonic time the current silence began, or None when nothing is outstanding."""
+        if not self.sent_at: return None
+        return max(self.last_frame_at or 0.0, min(self.sent_at.values()))
+    def stalled(self, state, threshold=None):
+        """Whether the runtime owes an answer and has said nothing past the threshold.
+        A turn waiting on the user's approval is not a stall: the runtime is blocked on
+        us, and the user may take as long as they need."""
+        if not state.get('busy') or state.get('interactions'): return False
+        started = self.silence_started()
+        return started is not None and time.monotonic() - started >= (ACP_STALL_SECONDS if threshold is None else threshold)
+    def abandon(self):
+        """Forget the requests of a turn settled locally; a late answer is dropped
+        instead of resurrecting a turn the user already stopped."""
+        self.abandoned.update(self.pending); self.abandoned.update(self.sent_at)
+        self.pending = {}; self.sent_at = {}; self.pending_config_syncs = 0; self.syncing = False
     def notify(self, method, params):
         self.session.send({'jsonrpc':'2.0','method':method,'params':params})
     def can_flush_prompt(self):
@@ -1658,12 +1685,19 @@ class ACPSessionAdapter:
         # Fold the ACP wire shape into the per-provider event vocabulary event()
         # already switches on. Unknown frames are dropped rather than failing the
         # stream, because ACP runtimes may add extension notifications.
+        self.last_frame_at = time.monotonic()
         if 'method' in frame and 'id' in frame:
             return {'type':'acp_request','wireId':frame['id'],'method':frame['method'],'params':frame.get('params') or {}}
         if 'method' in frame:
             return {'type':'acp_notification','method':frame['method'],'params':frame.get('params') or {}}
         if 'id' in frame:
+            if frame['id'] in self.abandoned:
+                # The turn was settled locally when the runtime stopped answering;
+                # its late answer must not reopen a turn the user already stopped.
+                self.abandoned.discard(frame['id']); self.sent_at.pop(frame['id'], None)
+                return None
             kind = self.pending.pop(frame['id'], 'unknown')
+            self.sent_at.pop(frame['id'], None)
             return {'type':'acp_response','kind':kind,'result':frame.get('result'),'error':frame.get('error')}
         return None
     def fail_prompt(self, message):
@@ -2207,12 +2241,53 @@ class Session:
         self.state['revision'] += 1
         if durable or time.monotonic()-self.last_save > 1: self.persist()
         with WATCH: WATCH.notify_all()
+    def refresh_stall(self):
+        """ACP requests never time out, so a silent runtime would leave the turn busy
+        with nothing to show. Publish that as state — the turn stays running and can
+        still finish — and clear it as soon as the runtime says anything again."""
+        if self.state['provider'] not in ACP_PROVIDERS: return
+        stalled = self.acp_adapter.stalled(self.state)
+        if stalled == bool(self.state.get('stalled')): return
+        started = self.acp_adapter.silence_started()
+        self.state['stalled'] = stalled
+        self.state['stalledSince'] = time.time() - (time.monotonic() - started) if stalled and started is not None else None
+        self.touch(True)
+    def stop_runtime(self):
+        """End a runtime that stopped answering, so the next prompt relaunches it and
+        resumes the session instead of queueing behind a request that never settles.
+        SIGKILL follows a SIGTERM the runtime ignores, so the process is gone before
+        the next prompt looks at it; the wait is short because the service holds its
+        lock while a stopped turn settles."""
+        process = self.process
+        if not process or process.poll() is not None: return
+        try: process.terminate()
+        except Exception: pass
+        try: process.wait(timeout=1)
+        except Exception:
+            try: process.kill()
+            except Exception: pass
+            try: process.wait(timeout=5)
+            except Exception: pass
+    def stop_stalled_turn(self):
+        """Stop a turn whose ACP runtime stopped answering. A session/cancel notification
+        would never be acknowledged — and writing it could block on a runtime that no
+        longer reads — so the turn settles here: its late answer is dropped and the
+        runtime is ended, leaving the next prompt to resume the saved session.
+        Returns False — and changes nothing — while the runtime is still answering."""
+        if self.state['provider'] not in ACP_PROVIDERS or not self.acp_adapter.stalled(self.state): return False
+        self.acp_adapter.abandon()
+        self.state.update(cancelled=True, stopAcknowledged=True, busy=False, stalled=False, stalledSince=None, interactions=[])
+        self.finish('stopped')
+        self.stop_runtime()
+        return True
     def summary(self):
+        self.refresh_stall()
         return {k:self.state[k] for k in ('id','provider','title','cwd','busy','archived','updated','revision','completed','model','error')} | {
             'pending':len(self.state['interactions']), 'cancelled':self.state.get('cancelled',False),
             'thinking':self.state.get('thinking'), 'context':self.state.get('context'),
             'permission':permission_capability(self.state),
             'turnId':self.state.get('turnId'), 'turnState':self.state.get('turnState'),
+            'stalled':bool(self.state.get('stalled')), 'stalledSince':self.state.get('stalledSince'),
             'steer':self.state['provider'] in ('omp','codex'),
             'runningSubagents':sum(1 for x in self.state.get('subagentRoster') or [] if x.get('status') in SUBAGENT_LIVE),
             'qoderRequestedModel':qoder_requested_model(self.state) if self.state['provider'] in QODER_SDK else None}
@@ -2448,6 +2523,9 @@ class Session:
 
     def event(self,e):
         s = self.state; t = e.get('type'); provider = s['provider']; durable = False
+        # Every frame the runtime sent counts as activity, whatever the adapter folded
+        # it into: a silent runtime is what the stall check looks for.
+        if provider in ACP_PROVIDERS: self.acp_adapter.last_frame_at = time.monotonic()
         # Child messages belong to the Agent tool, whose result remains visible.
         # They must not create main-session turns or replace its streaming tail, so
         # they go to that subagent's own transcript; child stream events are dropped.
@@ -2750,6 +2828,9 @@ class Session:
         self.touch(True)
 
     def snapshot(self, revision=None, turns=None, start=None, epoch=None, before=None):
+        # Before the unchanged short-circuit: a stall that began while nothing else
+        # changed must still bump the revision, or a polling client never sees it.
+        self.refresh_stall()
         live=[x for x in self.state['interactions'] if not x.get('expires') or x['expires']>time.time()]
         if live != self.state['interactions']: self.state['interactions']=live; self.touch(True)
         paged = turns is not None or start is not None or before is not None
@@ -3049,9 +3130,12 @@ class Handler(BaseHTTPRequestHandler):
                                         # stop settles locally instead of on the wire.
                                         s.acp_adapter.pending_prompt=None; s.state['cancelled']=True; s.state['busy']=False
                                         s.finish('stopped')
-                                    elif s.state.get('resume'):
-                                        s.acp_adapter.notify('session/cancel', {'sessionId':s.state['resume']})
-                                    else: raise ValueError('会话尚未完成握手，请稍候')
+                                    elif not s.stop_stalled_turn():
+                                        # Still answering: ask the runtime to cancel and
+                                        # wait for its answer, as before.
+                                        if s.state.get('resume'):
+                                            s.acp_adapter.notify('session/cancel', {'sessionId':s.state['resume']})
+                                        else: raise ValueError('会话尚未完成握手，请稍候')
                                 else:
                                     s.send({'type':'abort','turnId':body['turnId']})
                                 s.state['stopRequested']=True; s.touch(True)

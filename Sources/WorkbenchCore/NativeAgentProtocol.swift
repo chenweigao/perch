@@ -48,9 +48,19 @@ public struct NativeAgentSession: Decodable, Identifiable, Equatable {
     public let turnId: String?
     public let turnState: String?
     public let steer: Bool?
+    /// The bridge's own verdict that the runtime owes an answer and has said nothing
+    /// past its threshold (bridge protocol 16). Absent from older bridges, and never
+    /// set while the turn waits on the reader: a turn that keeps running and can still
+    /// finish is not a failed turn.
+    public let stalled: Bool?
+    /// Wall-clock start of that silence; nil unless `stalled`.
+    public let stalledSince: Double?
     /// Subagents still queued or running. Absent from bridges before protocol 7.
     public let runningSubagents: Int?
-    public var status: String { pending > 0 ? L("等你处理") : busy ? L("运行中") : error != nil ? L("出错") : cancelled == true ? L("已停止") : L("就绪") }
+    public var status: String {
+        pending > 0 ? L("等你处理") : stalled == true ? L("无响应") : busy ? L("运行中")
+            : error != nil ? L("出错") : cancelled == true ? L("已停止") : L("就绪")
+    }
     public var budget: ContextBudget? { ContextBudget(used: context?.tokens, limit: context?.limit) }
 }
 
@@ -81,6 +91,10 @@ public struct NativeAgentSnapshot: Decodable {
     /// Terminal evidence can arrive in the selected snapshot before the catalog.
     public let turnId: String?
     public let turnState: String?
+    /// The bridge's verdict that the runtime stopped answering (bridge protocol 16);
+    /// absent from older bridges and while the turn waits on the reader.
+    public let stalled: Bool?
+    public let stalledSince: Double?
     /// Absent for runtimes that never announce commands, which is different from a
     /// runtime that announced an empty list.
     public let commands: [AgentCommand]?

@@ -3483,4 +3483,105 @@ class AgyAcpProtocolTests(unittest.TestCase):
         broker.AGY_MODELS = None
 
 
+class AcpStallTests(unittest.TestCase):
+    """ACP requests carry no timeout, so a runtime that stops answering leaves the turn
+    busy with nothing to show. That has to surface as state the client can see and
+    stop — never as a failed turn, and never while the runtime is still talking."""
+    def setUp(self):
+        process_guard=patch.object(broker.subprocess,'Popen',side_effect=AssertionError('stall tests must not launch a real process'))
+        process_guard.start(); self.addCleanup(process_guard.stop)
+        self.sent=[]; self.runtime_calls=[]
+    def session(self):
+        s=broker.Session({'id':'acp-stall','provider':'dsh','cwd':folder.name,'title':'Stall','model':'','busy':False,
+                          'archived':False,'updated':0,'revision':0,'completed':0,'messages':[],'interactions':[],'error':None})
+        s.send=lambda value:self.sent.append(value)
+        calls=self.runtime_calls
+        s.process=type('Process',(),{'poll':lambda _self:None,
+                                     'terminate':lambda _self:calls.append('terminate'),
+                                     'wait':lambda _self,timeout=None:0,
+                                     'kill':lambda _self:calls.append('kill')})()
+        s.event({'type':'acp_response','kind':'session_open','result':{'sessionId':'dsh-1','configOptions':DshProtocolTests.OPTIONS},'error':None})
+        return s
+    def start_turn(self,s):
+        s.state.update(busy=True,turnId='r1',turnState='submitted',requests={'r1':{'id':'r1','digest':'x','status':'submitted'}})
+        return s.acp_adapter.request('session/prompt',{'sessionId':'dsh-1','prompt':[{'type':'text','text':'ping'}]},'prompt:r1')
+    def go_silent(self,s,seconds=3600.0):
+        """Age both clocks: the request went out long ago and nothing has come back since."""
+        past=time.monotonic()-seconds
+        s.acp_adapter.last_frame_at=past
+        for request_id in list(s.acp_adapter.sent_at): s.acp_adapter.sent_at[request_id]=past
+    def test_silent_runtime_is_reported_as_state_not_as_a_failed_turn(self):
+        s=self.session(); self.start_turn(s); self.go_silent(s)
+        before=s.state['revision']
+        summary=s.summary()
+        self.assertTrue(summary['stalled'])
+        self.assertIsNotNone(summary['stalledSince'])
+        # The turn is still the runtime's to finish: nothing failed and nothing settled.
+        self.assertTrue(summary['busy']); self.assertIsNone(summary['error'])
+        self.assertEqual(summary['turnState'],'submitted'); self.assertEqual(s.state['completed'],0)
+        # The stall has to reach a polling client, so it must bump the revision itself.
+        self.assertGreater(s.state['revision'],before)
+        self.assertNotEqual(s.snapshot(revision=str(s.state['revision']-1)),{'unchanged':True})
+        self.assertTrue(s.snapshot()['stalled'])
+    def test_activity_clears_the_stall_and_the_turn_keeps_running(self):
+        s=self.session(); self.start_turn(s); self.go_silent(s)
+        self.assertTrue(s.summary()['stalled'])
+        s.event({'type':'acp_notification','method':'session/update','params':{'sessionId':'dsh-1','update':{
+            'sessionUpdate':'agent_message_chunk','messageId':'m1','content':{'type':'text','text':'还在跑'}}}})
+        summary=s.summary()
+        self.assertFalse(summary['stalled']); self.assertIsNone(summary['stalledSince'])
+        self.assertTrue(summary['busy']); self.assertIsNone(summary['error']); self.assertEqual(s.state['completed'],0)
+        self.assertEqual(self.runtime_calls,[])
+        # And the turn still settles normally when its answer finally arrives.
+        s.event({'type':'acp_response','kind':'prompt:r1','result':{'stopReason':'end_turn'},'error':None})
+        self.assertEqual(s.state['completed'],1); self.assertEqual(s.summary()['turnState'],'completed')
+    def test_a_turn_waiting_on_approval_is_not_a_stall(self):
+        s=self.session(); self.start_turn(s); self.go_silent(s)
+        s.state['interactions'].append({'id':'acp-permission-9','method':'select','title':'工具审批','message':None,'options':['Allow once']})
+        self.assertFalse(s.summary()['stalled'])
+        # The runtime is blocked on the user, so a stop must still go over the wire.
+        self.assertFalse(s.stop_stalled_turn())
+        self.assertTrue(s.state['busy']); self.assertEqual(self.runtime_calls,[])
+    def test_stalled_turn_stops_locally_and_its_late_answer_is_dropped(self):
+        s=self.session(); request_id=self.start_turn(s); self.go_silent(s)
+        handler=object.__new__(broker.Handler); raw=json.dumps({'turnId':'r1'}).encode()
+        handler.path='/sessions/acp-stall/abort'
+        handler.headers={'Authorization':'Bearer fixture-token','Content-Length':str(len(raw))}
+        handler.rfile=io.BytesIO(raw); result=[]
+        handler.respond=lambda code,payload:result.append((code,payload))
+        with patch.object(broker,'SESSIONS',{'acp-stall':s}), patch.object(broker,'TOKEN','fixture-token',create=True):
+            handler.handle_request(True)
+        self.assertEqual(result[0][0],200)
+        summary=s.summary()
+        self.assertFalse(summary['busy']); self.assertTrue(summary['cancelled']); self.assertFalse(summary['stalled'])
+        self.assertIsNone(summary['error']); self.assertEqual(summary['turnState'],'stopped')
+        self.assertEqual(s.state['completed'],0)
+        # Nothing waits on the wire: a cancel would never be acknowledged, so the turn
+        # settles here and the runtime is ended for the next prompt to relaunch.
+        self.assertEqual([f for f in self.sent if f.get('method')=='session/cancel'],[])
+        self.assertEqual(self.runtime_calls,['terminate'])
+        # The runtime may still answer the prompt it never acknowledged; that answer
+        # belongs to a turn the user already stopped.
+        self.assertIsNone(s.acp_adapter.event({'jsonrpc':'2.0','id':request_id,'result':{'stopReason':'end_turn'}}))
+        self.assertFalse(s.state['busy']); self.assertEqual(s.state['completed'],0)
+        self.assertEqual(s.summary()['turnState'],'stopped')
+    def test_a_live_turn_is_never_settled_locally(self):
+        s=self.session(); self.start_turn(s)
+        self.assertFalse(s.stop_stalled_turn())
+        self.assertTrue(s.state['busy']); self.assertEqual(self.runtime_calls,[])
+        self.assertEqual(self.sent[-1]['method'],'session/prompt')
+    def test_a_runtime_that_ignores_sigterm_is_killed(self):
+        calls=self.runtime_calls
+        def refuse(*_args,**_kwargs): raise TimeoutError('still running')
+        s=self.session(); self.start_turn(s); self.go_silent(s)
+        s.process=type('Process',(),{'poll':lambda _self:None,
+                                     'terminate':lambda _self:calls.append('terminate'),
+                                     'wait':staticmethod(refuse),
+                                     'kill':lambda _self:calls.append('kill')})()
+        self.assertTrue(s.stop_stalled_turn())
+        # The next prompt must find the runtime gone, so a refused SIGTERM is followed by SIGKILL.
+        self.assertEqual(calls,['terminate','kill'])
+        self.assertFalse(s.state['busy']); self.assertEqual(s.summary()['turnState'],'stopped')
+
+
 if __name__=='__main__': unittest.main()
