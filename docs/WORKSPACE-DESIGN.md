@@ -159,8 +159,10 @@ OMP、Qoder CN 与 Qoder 使用各自 kind 的稳定会话引用，加入同一�
 
 验收：`scripts/build.sh`、`WorkbenchChecks`、`ConnectionChecks`、`scripts/check-localization.py` 全部通过。
 预览 fixture 增加了跨机器的任务组数据，覆盖单组、多组「+N」和无组三种行，以及筛选后为空的场景。
-`scripts/build-workbench-preview.sh` 在本机跑不起来：没有 `rg`，且源文件清单未跟上活动叙事改动
+`scripts/build-workbench-preview.sh` 当时在本机跑不起来：没有 `rg`，且源文件清单未跟上活动叙事改动
 （缺 `ActivitySummaryController.swift` 与 `ActivitySummarySettings.swift`），两者都与本次改动无关。
+这两点现在都不成立了：清单包含这两个文件，并由 `scripts/check-preview-sources.py` 静态守住；
+对象收集改用 `find`，不再依赖 `rg`；清单里的文件缺失时脚本直接报出文件名并退出，不会退到 swiftc 的报错里。
 改用等价的 swiftc 命令构建同一份预览，启动后持续运行未崩溃。
 视觉验证用离屏截图完成：把生产 `WorkbenchDashboard` 挂进一个真实 NSWindow，再用
 `CGWindowListCreateImage` 抓自己的窗口；抓自己的窗口不需要屏幕录制权限，
