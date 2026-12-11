@@ -60,8 +60,7 @@ final class RemoteSetupController: ObservableObject {
                              enabledAgents: RemoteSetup.agents.filter { enabledAgents.contains($0) || $0 == provider },
                              kimiPort: original?.kimiPort ?? 58627,
                              kimiTokenPath: original?.kimiTokenPath ?? SSHHost.defaultKimiTokenPath,
-                             autoConnectSSH: original?.autoConnectSSH ?? true,
-                             autoConnectHerdr: original?.autoConnectHerdr ?? true)
+                             autoConnectSSH: original?.autoConnectSSH ?? true)
         result.kimiManaged = false
         result.kimiEnvironment = original?.kimiEnvironment ?? [:]
         return result

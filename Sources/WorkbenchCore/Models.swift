@@ -6,7 +6,6 @@ public struct SSHHost: Codable, Identifiable, Equatable, Sendable {
     public var destination: String
     public var enabledAgents: [SessionKind]
     public var autoConnectSSH: Bool
-    public var autoConnectHerdr: Bool
     public var kimiPort: Int
     public var kimiTokenPath: String
     public var localAgentPaths: [String: String] = [:]
@@ -23,12 +22,12 @@ public struct SSHHost: Codable, Identifiable, Equatable, Sendable {
     public init(id: UUID = UUID(), name: String, destination: String,
                 enabledAgents: [SessionKind] = [.kimi, .omp, .qoder, .qoderintl, .dsh, .codex, .claude, .agy],
                 kimiPort: Int = 58627, kimiTokenPath: String = SSHHost.defaultKimiTokenPath,
-                autoConnectSSH: Bool = true, autoConnectHerdr: Bool = true) {
+                autoConnectSSH: Bool = true) {
         self.id = id; self.name = name; self.destination = destination
-        self.autoConnectSSH = autoConnectSSH; self.autoConnectHerdr = autoConnectHerdr
+        self.autoConnectSSH = autoConnectSSH
         self.enabledAgents = enabledAgents; self.kimiPort = kimiPort; self.kimiTokenPath = kimiTokenPath
     }
-    enum CodingKeys: String, CodingKey { case id, name, destination, enabledAgents, kimiPort, kimiTokenPath, autoConnectSSH, autoConnectHerdr, localAgentPaths, kimiManaged, kimiEnvironment }
+    enum CodingKeys: String, CodingKey { case id, name, destination, enabledAgents, kimiPort, kimiTokenPath, autoConnectSSH, localAgentPaths, kimiManaged, kimiEnvironment }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
@@ -37,7 +36,6 @@ public struct SSHHost: Codable, Identifiable, Equatable, Sendable {
         // Existing saved hosts retain their previous connections until reconfigured.
         enabledAgents = try c.decodeIfPresent([SessionKind].self, forKey: .enabledAgents) ?? [.kimi, .omp, .qoder, .qoderintl, .dsh, .codex, .claude, .agy]
         autoConnectSSH = try c.decodeIfPresent(Bool.self, forKey: .autoConnectSSH) ?? true
-        autoConnectHerdr = try c.decodeIfPresent(Bool.self, forKey: .autoConnectHerdr) ?? true
         localAgentPaths = try c.decodeIfPresent([String: String].self, forKey: .localAgentPaths) ?? [:]
         kimiPort = try c.decodeIfPresent(Int.self, forKey: .kimiPort) ?? 58627
         kimiTokenPath = try c.decodeIfPresent(String.self, forKey: .kimiTokenPath) ?? SSHHost.defaultKimiTokenPath
