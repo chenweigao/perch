@@ -61,9 +61,18 @@ python3 -m unittest discover -s Tests/RemoteSetup -p 'test*.py'
 python3 -m unittest discover -s Tests/Localization -p 'test*.py'
 python3 -m unittest discover -s Tests/Publication -p 'test*.py'
 python3 scripts/check-localization.py
+python3 scripts/check-provider-versions.py
 python3 scripts/check-public-source.py
 bash -n scripts/build.sh scripts/install-native-service.sh
 ```
+
+`scripts/check-provider-versions.py` runs offline and fails when a pinned SDK
+(`remote/package.json`, the dsh wheel in `scripts/install-native-service.sh`) or
+the surface the workers and bridge use no longer matches
+`remote/provider-manifests.json`; every message names the package to bump.
+`python3 scripts/generate-provider-manifests.py` re-verifies that surface
+against the published npm and PyPI artifacts (no credentials) and rewrites the
+manifest; run it after any pin change or provider CLI upgrade.
 
 Required on macOS:
 

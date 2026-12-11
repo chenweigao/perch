@@ -2,7 +2,7 @@ import SwiftUI
 import WorkbenchCore
 
 enum WorkbenchHomeSection: String, CaseIterable {
-    case overview = "概览", projects = "项目", groups = "任务组"
+    case overview = "概览", projects = "项目", groups = "任务组"  // l10n-key
 }
 
 /// Home offers a bounded overview; the inbox shows every actionable session.

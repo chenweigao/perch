@@ -243,7 +243,7 @@ private struct NativeComposerView: View {
     private var supportsAttachments: Bool { [.kimi, .claude, .codex, .agy].contains(s.provider) }
     var body: some View {
         VStack(spacing: 8) {
-            if let completion = palette.completion(for: connection.drafts[s.id] ?? "", in: s.commands) {
+            if let completion = palette.completion(for: connection.drafts[s.id] ?? "", in: s.commands?.runnable) {
                 CommandPalette(completion: completion, selection: palette.selection) { command in
                     apply(command, completion, to: s.id)
                 }
@@ -293,7 +293,7 @@ private struct NativeComposerView: View {
                                          hasDraft: !(connection.drafts[s.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                              || !(connection.attachments[s.id] ?? []).isEmpty,
                                          showsActivity: connection.online && s.interactions.isEmpty,
-                                         queuedSendTitle: defaultMode(s) == .steer ? "Steer" : "Queue",
+                                         queuedSendTitle: defaultMode(s) == .steer ? "Steer" : "Queue",  // l10n-ignore
                                          onSend: { send(defaultMode(s)) },
                                          onStop: { if isCurrent { connection.stop() } },
                                          onQueue: nextTurnSend)
@@ -351,14 +351,14 @@ private struct NativeComposerView: View {
         switch defaultMode(s) {
         case .steer: return L("补充要求或调整方向…")
         case .nextTurn: return L("回车排到下一轮发送…")
-        case .now: return (s.commands ?? []).isEmpty ? L("继续此任务…") : L("Continue this task, or type / for commands…")
+        case .now: return (s.commands?.runnable ?? []).isEmpty ? L("继续此任务…") : L("Continue this task, or type / for commands…")
         }
     }
     /// The palette claims navigation keys only while it is showing suggestions;
     /// otherwise every key falls through to normal editing and Return still sends.
     private func handle(_ key: ComposerKey, for s: NativeAgentSnapshot) -> Bool {
         let draft = connection.drafts[s.id] ?? ""
-        if let completion = palette.completion(for: draft, in: s.commands) {
+        if let completion = palette.completion(for: draft, in: s.commands?.runnable) {
             switch key {
             case .up: palette.move(-1, count: completion.matches.count); return true
             case .down: palette.move(1, count: completion.matches.count); return true
@@ -392,12 +392,12 @@ struct NativeModelControls: View {
     let snapshot: NativeAgentSnapshot
     let active: Bool
     private var session: NativeAgentSession? { connection.sessions.first { $0.id == snapshot.id } }
-    private var editable: Bool { [.kimi, .omp, .qoder, .qoderintl, .dsh, .codex, .agy].contains(snapshot.provider) }
+    private var editable: Bool { [.kimi, .omp, .qoder, .qoderintl, .dsh, .codex, .agy, .claude].contains(snapshot.provider) }
     private var currentModel: String {
         session?.qoderRequestedModel ?? snapshot.qoderRequestedModel ?? session?.model ?? snapshot.model
     }
     private var defaultModelAction: (() -> Void)? {
-        guard [.qoder, .qoderintl].contains(snapshot.provider) else { return nil }
+        guard [.qoder, .qoderintl, .claude].contains(snapshot.provider) else { return nil }
         return { connection.useDefaultModel(for: snapshot.id) }
     }
     private var disabledReason: String? {
@@ -461,8 +461,8 @@ struct NativeRunControls: View {
                 ForEach(pending) { message in
                     PendingMessageContent(text: message.text,
                                           status: message.mode == .steer && message.state == .accepted
-                                            ? "Accepted · waiting for context" : message.state.label,
-                                          mode: message.mode == .steer ? "Steer" : "Queue") {
+                                            ? "Accepted · waiting for context" : message.state.label,  // l10n-key
+                                          mode: message.mode == .steer ? "Steer" : "Queue") {  // l10n-key
                         if message.state.isEditable {
                             let editable = pending.filter { $0.state.isEditable }
                             if editable.count > 1, let position = editable.firstIndex(where: { $0.id == message.id }) {

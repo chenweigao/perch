@@ -36,7 +36,8 @@ feature owners, remote session collaborators and shared file/Git read channel.
   boundary, with `KimiConversationState` owning selection/history reads and readiness.
   Kimi keeps its streaming, pending prompt reconciliation, tasks and subagent policy
   in the connection; explicit conversation events feed naming (including initial
-  catch-up). Herdr still uses `ObservableObject` and Combine event bridges.
+  catch-up). Legacy app stores such as `WorkbenchModel` and `RemoteSetupController`
+  still use `ObservableObject` and Combine; connection state owners use Observation.
   All connections outlive pages. Navigating or dismissing
   a page must never disconnect a host or stop a remote agent.
 

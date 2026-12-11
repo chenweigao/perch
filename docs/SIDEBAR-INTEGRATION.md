@@ -1,5 +1,8 @@
 # Floating sidebar integration
 
+> Status: current for the sidebar layout. The performance round it refers to is
+> history; see the cross-reference under "Integration constraints".
+
 > Current layout (2026-11-12): 260 pt default width (220–400 pt), 32 pt rows,
 > vertical page entries at the top and dated recents; the rules live in
 > [ui-spec 侧栏](design/ui-spec.md#侧栏). Figures below that differ are history.
@@ -50,9 +53,11 @@ its stable row projection; Kimi retains its timeline across selection changes.
 No remote protocol deployment, real session operations, app replacement, or
 publication is part of this change.
 
-Goal A performance acceptance remains partial and paused. See
-`PERFORMANCE-VIEWPORT-PROBE.md`; this sidebar integration does not establish a
-3× end-to-end improvement or a new long-run result.
+Goal A performance acceptance remains partial and paused. The round that recorded it
+is history ([PERFORMANCE-VIEWPORT-PROBE.md](PERFORMANCE-VIEWPORT-PROBE.md), closed
+2026-09-21); the current acceptance entry is
+[原生交互性能验收](performance/NATIVE-PERFORMANCE.md). This sidebar integration does
+not establish a 3× end-to-end improvement or a new long-run result.
 
 ## Validation
 

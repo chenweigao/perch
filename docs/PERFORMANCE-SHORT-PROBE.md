@@ -1,3 +1,6 @@
+> 状态：历史记录（被取代）。本轮 2026-09-21 的短测未通过，结论不变；
+> 现行性能验收入口见 [原生交互性能验收](performance/NATIVE-PERFORMANCE.md)。
+
 > 本轮最新记录：[PERFORMANCE-VIEWPORT-PROBE.md](PERFORMANCE-VIEWPORT-PROBE.md)。200 轮历史重建显著加快，但最终短测仍有尖峰，验收未全部通过；按用户要求收尾，未启动新长跑。
 
 # 200 轮导航短测：尚未通过

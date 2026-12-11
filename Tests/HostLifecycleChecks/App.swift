@@ -190,7 +190,7 @@ import WorkbenchCore
 
         case "connection-controls":
             let a = SSHHost(name: "A", destination: "fixture-a.invalid")
-            let b = SSHHost(name: "B", destination: "fixture-b.invalid", autoConnectSSH: false, autoConnectHerdr: false)
+            let b = SSHHost(name: "B", destination: "fixture-b.invalid", autoConnectSSH: false)
             UserDefaults.standard.set(try JSONEncoder().encode([a, b]), forKey: "hosts")
             let model = WorkbenchModel()
             model.start()
@@ -207,7 +207,7 @@ import WorkbenchCore
             model.activateAgentEnvironment(a.id)
             model.resumeConnectionsAfterWake()
             precondition(!aa.kimi.connecting && !aa.native.wantsConnection && !model.connections[0].wantsConnection)
-            precondition(model.connections[0].host.autoConnectSSH && model.connections[0].host.autoConnectHerdr,
+            precondition(model.connections[0].host.autoConnectSSH,
                          "temporary disconnect must preserve launch preferences")
 
             model.setAutoConnect(true, for: b.id)

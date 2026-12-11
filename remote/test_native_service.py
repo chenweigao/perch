@@ -130,8 +130,9 @@ class ClaudeWorkerTests(unittest.TestCase):
         node = shutil.which('node')
         if not node: self.skipTest('node is not installed')
         worker = pathlib.Path(__file__).with_name('claude-worker.mjs')
+        commands = prompt if isinstance(prompt, list) else ([prompt] if prompt else [])
         result = subprocess.run([node, str(worker), json.dumps({'sdk':str(sdk), **config})],
-                                input=(json.dumps(prompt) + '\n') if prompt else None,
+                                input=''.join(json.dumps(item) + '\n' for item in commands) or None,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
@@ -175,6 +176,26 @@ export function query({prompt, options}) {
             default_capture = next(item for item in default_lines if item.get('type') == 'capture')
             self.assertNotIn('model', default_capture['options'])
             self.assertNotIn('effort', default_capture['options'])
+
+    def test_switch_applies_to_the_next_turn_and_clearing_restores_the_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = pathlib.Path(directory); sdk = directory/'fake-sdk.mjs'
+            sdk.write_text("""export function query({options}) {
+  return {async interrupt() {}, async *[Symbol.asyncIterator]() {yield {type:'capture', options};}};
+}
+""")
+            lines = self.run_worker(sdk, {'cwd':str(directory),'binary':'/fixture/claude','model':'opus','thinking':'high'},
+                                    [{'type':'set_model','model':'sonnet'},{'type':'set_thinking','level':'max'},
+                                     {'type':'prompt','id':'turn-1','message':'work'}])
+            capture = next(item for item in lines if item.get('type') == 'capture')
+            self.assertEqual(capture['options']['model'], 'sonnet')
+            self.assertEqual(capture['options']['effort'], 'max')
+            cleared = self.run_worker(sdk, {'cwd':str(directory),'binary':'/fixture/claude','model':'opus','thinking':'high'},
+                                      [{'type':'set_model','model':''},{'type':'set_thinking','level':''},
+                                       {'type':'prompt','id':'turn-2','message':'default'}])
+            cleared_capture = next(item for item in cleared if item.get('type') == 'capture')
+            self.assertNotIn('model', cleared_capture['options'])
+            self.assertNotIn('effort', cleared_capture['options'])
 
 class ClaudeCatalogTests(unittest.TestCase):
     def fixture_root(self, directory):
@@ -447,6 +468,9 @@ class ProtocolTests(unittest.TestCase):
         listed=s.snapshot()['commands']
         self.assertEqual([c['name'] for c in listed],['compact','model'])
         self.assertEqual(listed[0]['subcommands'][0]['name'],'soft')
+        # Only /compact has an RPC here, so the rest of what the runtime announces
+        # is listed as not runnable instead of failing after the user picks it.
+        self.assertEqual([c['runnable'] for c in listed],[True,False])
         # The runtime re-sends the whole list as each extension mounts, so an
         # unchanged list must not bump the revision the Mac polls on.
         before=s.state['revision']
@@ -1139,6 +1163,7 @@ class CodexHandlerContractTests(unittest.TestCase):
             self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{'turn':{'id':turn,'status':'failed','error':{'message':fail}}}})
     def test_codex_session_advertises_compact(self):
         self.assertEqual([c['name'] for c in self.s.snapshot()['commands']],['compact'])
+        self.assertEqual([c['runnable'] for c in self.s.snapshot()['commands']],[True])
     def test_codex_compact_reports_async_result(self):
         self.assertEqual(self.request('/sessions/native-thread/command',{'name':'compact','arguments':'soft'})[0],400)
         self.assertEqual(self.request('/sessions/native-thread/command',{'name':'compact'})[0],200)
@@ -3335,7 +3360,7 @@ class KimiAcpProtocolTests(unittest.TestCase):
         s.event({'type':'acp_notification','method':'session/update','params':{'sessionId':'session_4','update':{'sessionUpdate':'session_info_update','title':'自动标题'}}})
         s.event({'type':'acp_notification','method':'session/update','params':{'sessionId':'session_4','update':{'sessionUpdate':'current_mode_update','currentModeId':'plan'}}})
         snap = s.snapshot()
-        self.assertEqual(snap['commands'], [{'name':'compact','description':'Compact'}])
+        self.assertEqual(snap['commands'], [{'name':'compact','description':'Compact','runnable':True}])
         self.assertEqual(snap['title'], '自动标题')
         self.assertEqual(snap['permission']['selected'], 'plan')
 
@@ -3481,6 +3506,440 @@ class AgyAcpProtocolTests(unittest.TestCase):
 
     def tearDown(self):
         broker.AGY_MODELS = None
+
+
+class AcpStallTests(unittest.TestCase):
+    """ACP requests carry no timeout, so a runtime that stops answering leaves the turn
+    busy with nothing to show. That has to surface as state the client can see and
+    stop — never as a failed turn, and never while the runtime is still talking."""
+    def setUp(self):
+        process_guard=patch.object(broker.subprocess,'Popen',side_effect=AssertionError('stall tests must not launch a real process'))
+        process_guard.start(); self.addCleanup(process_guard.stop)
+        self.sent=[]; self.runtime_calls=[]
+    def session(self):
+        s=broker.Session({'id':'acp-stall','provider':'dsh','cwd':folder.name,'title':'Stall','model':'','busy':False,
+                          'archived':False,'updated':0,'revision':0,'completed':0,'messages':[],'interactions':[],'error':None})
+        s.send=lambda value:self.sent.append(value)
+        calls=self.runtime_calls
+        s.process=type('Process',(),{'poll':lambda _self:None,
+                                     'terminate':lambda _self:calls.append('terminate'),
+                                     'wait':lambda _self,timeout=None:0,
+                                     'kill':lambda _self:calls.append('kill')})()
+        s.event({'type':'acp_response','kind':'session_open','result':{'sessionId':'dsh-1','configOptions':DshProtocolTests.OPTIONS},'error':None})
+        return s
+    def start_turn(self,s):
+        s.state.update(busy=True,turnId='r1',turnState='submitted',requests={'r1':{'id':'r1','digest':'x','status':'submitted'}})
+        return s.acp_adapter.request('session/prompt',{'sessionId':'dsh-1','prompt':[{'type':'text','text':'ping'}]},'prompt:r1')
+    def go_silent(self,s,seconds=3600.0):
+        """Age both clocks: the request went out long ago and nothing has come back since."""
+        past=time.monotonic()-seconds
+        s.acp_adapter.last_frame_at=past
+        for request_id in list(s.acp_adapter.sent_at): s.acp_adapter.sent_at[request_id]=past
+    def test_silent_runtime_is_reported_as_state_not_as_a_failed_turn(self):
+        s=self.session(); self.start_turn(s); self.go_silent(s)
+        before=s.state['revision']
+        summary=s.summary()
+        self.assertTrue(summary['stalled'])
+        self.assertIsNotNone(summary['stalledSince'])
+        # The turn is still the runtime's to finish: nothing failed and nothing settled.
+        self.assertTrue(summary['busy']); self.assertIsNone(summary['error'])
+        self.assertEqual(summary['turnState'],'submitted'); self.assertEqual(s.state['completed'],0)
+        # The stall has to reach a polling client, so it must bump the revision itself.
+        self.assertGreater(s.state['revision'],before)
+        self.assertNotEqual(s.snapshot(revision=str(s.state['revision']-1)),{'unchanged':True})
+        self.assertTrue(s.snapshot()['stalled'])
+    def test_activity_clears_the_stall_and_the_turn_keeps_running(self):
+        s=self.session(); self.start_turn(s); self.go_silent(s)
+        self.assertTrue(s.summary()['stalled'])
+        s.event({'type':'acp_notification','method':'session/update','params':{'sessionId':'dsh-1','update':{
+            'sessionUpdate':'agent_message_chunk','messageId':'m1','content':{'type':'text','text':'还在跑'}}}})
+        summary=s.summary()
+        self.assertFalse(summary['stalled']); self.assertIsNone(summary['stalledSince'])
+        self.assertTrue(summary['busy']); self.assertIsNone(summary['error']); self.assertEqual(s.state['completed'],0)
+        self.assertEqual(self.runtime_calls,[])
+        # And the turn still settles normally when its answer finally arrives.
+        s.event({'type':'acp_response','kind':'prompt:r1','result':{'stopReason':'end_turn'},'error':None})
+        self.assertEqual(s.state['completed'],1); self.assertEqual(s.summary()['turnState'],'completed')
+    def test_a_turn_waiting_on_approval_is_not_a_stall(self):
+        s=self.session(); self.start_turn(s); self.go_silent(s)
+        s.state['interactions'].append({'id':'acp-permission-9','method':'select','title':'工具审批','message':None,'options':['Allow once']})
+        self.assertFalse(s.summary()['stalled'])
+        # The runtime is blocked on the user, so a stop must still go over the wire.
+        self.assertFalse(s.stop_stalled_turn())
+        self.assertTrue(s.state['busy']); self.assertEqual(self.runtime_calls,[])
+    def test_stalled_turn_stops_locally_and_its_late_answer_is_dropped(self):
+        s=self.session(); request_id=self.start_turn(s); self.go_silent(s)
+        handler=object.__new__(broker.Handler); raw=json.dumps({'turnId':'r1'}).encode()
+        handler.path='/sessions/acp-stall/abort'
+        handler.headers={'Authorization':'Bearer fixture-token','Content-Length':str(len(raw))}
+        handler.rfile=io.BytesIO(raw); result=[]
+        handler.respond=lambda code,payload:result.append((code,payload))
+        with patch.object(broker,'SESSIONS',{'acp-stall':s}), patch.object(broker,'TOKEN','fixture-token',create=True):
+            handler.handle_request(True)
+        self.assertEqual(result[0][0],200)
+        summary=s.summary()
+        self.assertFalse(summary['busy']); self.assertTrue(summary['cancelled']); self.assertFalse(summary['stalled'])
+        self.assertIsNone(summary['error']); self.assertEqual(summary['turnState'],'stopped')
+        self.assertEqual(s.state['completed'],0)
+        # Nothing waits on the wire: a cancel would never be acknowledged, so the turn
+        # settles here and the runtime is ended for the next prompt to relaunch.
+        self.assertEqual([f for f in self.sent if f.get('method')=='session/cancel'],[])
+        self.assertEqual(self.runtime_calls,['terminate'])
+        # The runtime may still answer the prompt it never acknowledged; that answer
+        # belongs to a turn the user already stopped.
+        self.assertIsNone(s.acp_adapter.event({'jsonrpc':'2.0','id':request_id,'result':{'stopReason':'end_turn'}}))
+        self.assertFalse(s.state['busy']); self.assertEqual(s.state['completed'],0)
+        self.assertEqual(s.summary()['turnState'],'stopped')
+    def test_a_live_turn_is_never_settled_locally(self):
+        s=self.session(); self.start_turn(s)
+        self.assertFalse(s.stop_stalled_turn())
+        self.assertTrue(s.state['busy']); self.assertEqual(self.runtime_calls,[])
+        self.assertEqual(self.sent[-1]['method'],'session/prompt')
+    def test_a_runtime_that_ignores_sigterm_is_killed(self):
+        calls=self.runtime_calls
+        def refuse(*_args,**_kwargs): raise TimeoutError('still running')
+        s=self.session(); self.start_turn(s); self.go_silent(s)
+        s.process=type('Process',(),{'poll':lambda _self:None,
+                                     'terminate':lambda _self:calls.append('terminate'),
+                                     'wait':staticmethod(refuse),
+                                     'kill':lambda _self:calls.append('kill')})()
+        self.assertTrue(s.stop_stalled_turn())
+        # The next prompt must find the runtime gone, so a refused SIGTERM is followed by SIGKILL.
+        self.assertEqual(calls,['terminate','kill'])
+        self.assertFalse(s.state['busy']); self.assertEqual(s.summary()['turnState'],'stopped')
+
+
+class ExpiredInteractionTests(unittest.TestCase):
+    """A request that dies with its runtime must stay in the transcript: the reader sees
+    what was waiting and that it can no longer be answered, never a blank. Nothing is
+    answered or replayed for them."""
+    APPROVAL={'id':'a1','name':'Bash','title':'Bash','input':{'command':'rm -rf build/'}}
+    QUESTION={'id':'q1','name':'AskUserQuestion','title':'需要确认','input':{'questions':[{'question':'要不要继续？','options':['是','否']}]}}
+    def setUp(self):
+        root=tempfile.TemporaryDirectory(); self.addCleanup(root.cleanup)
+        self.root=pathlib.Path(root.name)
+        root_patch=patch.object(broker,'ROOT',self.root); root_patch.start(); self.addCleanup(root_patch.stop)
+        guard=patch.object(broker.subprocess,'Popen',side_effect=AssertionError('expired tests must not launch a real process'))
+        guard.start(); self.addCleanup(guard.stop)
+        self.sent=[]
+    def session(self, provider='claude', interactions=()):
+        s=broker.Session({'id':'expired-'+provider,'provider':provider,'cwd':str(self.root),'title':'T','model':'','busy':True,
+                          'archived':False,'updated':0,'revision':0,'completed':0,'messages':[],
+                          'interactions':list(interactions),'error':None})
+        s.send=lambda value:self.sent.append(value)
+        s.process=type('Process',(),{'stdout':iter([]),'poll':lambda _self:0})()
+        return s
+    def texts(self, s):
+        return [p['text'] for m in s.state['messages'] for p in m['content'] if p['type']=='text']
+    def test_worker_exit_records_the_pending_approval(self):
+        s=self.session(interactions=[self.APPROVAL])
+        s.read()
+        self.assertEqual(self.texts(s),['审批因进程退出失效：Bash — rm -rf build/'])
+        entry=s.state['messages'][0]
+        # Plain assistant text: the client folds runtime context away, and a notice
+        # nobody can act on must not look like something the reader typed.
+        self.assertEqual(entry['role'],'assistant'); self.assertNotIn('source',entry['content'][0])
+        self.assertEqual(s.prompt_indices,[])
+        self.assertEqual(s.state['interactions'],[])
+        # Nothing is answered on the reader's behalf.
+        self.assertEqual(self.sent,[])
+    def test_a_question_is_recorded_as_a_question(self):
+        s=self.session(interactions=[self.QUESTION])
+        s.read()
+        self.assertEqual(self.texts(s),['提问因进程退出失效：要不要继续？'])
+    def test_a_subagent_request_names_its_agent(self):
+        item=dict(self.APPROVAL, subagent={'id':'agent-1','title':'列出文件'})
+        s=self.session(interactions=[item])
+        s.read()
+        self.assertEqual(self.texts(s),['审批因进程退出失效：Bash — rm -rf build/（子 Agent：列出文件）'])
+    def test_nothing_is_written_when_nothing_was_pending(self):
+        s=self.session()
+        s.read()
+        self.assertEqual(s.state['messages'],[])
+        self.assertFalse(s.state['busy'])
+    def test_recording_twice_does_not_duplicate_an_entry(self):
+        s=self.session(interactions=[self.APPROVAL])
+        self.assertEqual(s.record_expired_interactions(),1)
+        self.assertEqual(s.record_expired_interactions(),1)
+        self.assertEqual(len(s.state['messages']),1)
+    def test_a_request_without_a_usable_shape_still_leaves_a_trace(self):
+        s=self.session(interactions=[{'id':'x1'}])
+        s.read()
+        self.assertEqual(self.texts(s),['审批因进程退出失效：待处理请求'])
+    def test_codex_app_server_exit_records_the_request(self):
+        s=self.session('codex',[self.QUESTION])
+        client=object(); s.codex_adapter.client=client
+        s.codex_adapter.exit(client,'app-server 退出')
+        self.assertEqual(self.texts(s),['提问因进程退出失效：要不要继续？'])
+        self.assertEqual(s.state['interactions'],[]); self.assertEqual(s.codex_adapter.interactions,{})
+        self.assertEqual(s.state['error'],'app-server 退出')
+    def test_service_restart_records_the_request(self):
+        state={'id':'expired-restart','provider':'claude','cwd':str(self.root),'title':'T','model':'','busy':False,
+               'archived':False,'updated':0,'revision':0,'completed':0,'messages':[],'interactions':[self.QUESTION],'error':None}
+        (self.root/'sessions').mkdir()
+        (self.root/'sessions'/'expired-restart.json').write_text(json.dumps(state))
+        with patch.object(broker,'SESSIONS',{}):
+            broker.load()
+            restored=broker.SESSIONS['expired-restart']
+            self.assertEqual(self.texts(restored),['提问因服务重启失效：要不要继续？'])
+            self.assertEqual(restored.state['interactions'],[])
+        # The record is on disk too, so a second restart does not lose it and does not repeat it.
+        saved=json.loads((self.root/'sessions'/'expired-restart.json').read_text())
+        self.assertEqual([p['text'] for m in saved['messages'] for p in m['content'] if p['type']=='text'],
+                         ['提问因服务重启失效：要不要继续？'])
+        with patch.object(broker,'SESSIONS',{}):
+            broker.load()
+            self.assertEqual(len(broker.SESSIONS['expired-restart'].state['messages']),1)
+
+
+class NextTurnQueueTests(unittest.TestCase):
+    """A message sent while a turn runs waits in the bridge's own queue, not in a client:
+    it is persisted, delivered in order when the turn settles, and visible to every client
+    reading the session. Its requestId keeps it from being queued twice. A stop parks the
+    queue — the text is kept, nothing is sent, and nothing resumes on its own."""
+    def setUp(self):
+        root=tempfile.TemporaryDirectory(); self.addCleanup(root.cleanup)
+        self.root=pathlib.Path(root.name)
+        root_patch=patch.object(broker,'ROOT',self.root); root_patch.start(); self.addCleanup(root_patch.stop)
+        guard=patch.object(broker.subprocess,'Popen',side_effect=AssertionError('queue tests must not launch a real process'))
+        guard.start(); self.addCleanup(guard.stop)
+        # Most tests drive drain_queue() themselves; the background delivery test stops
+        # this guard and lets the real drain thread run.
+        self.thread_guard=patch.object(broker.threading,'Thread'); self.thread_guard.start(); self.addCleanup(self.thread_guard.stop)
+        self.sent=[]
+    def session(self, identity='queued'):
+        s=broker.Session({'id':identity,'provider':'claude','cwd':str(self.root),'title':'T','model':'','busy':False,
+                          'archived':False,'updated':0,'revision':0,'completed':0,'messages':[],'interactions':[],'error':None})
+        s.send=lambda value: self.sent.append(value)
+        s.process=type('Process',(),{'poll':lambda self:None})()
+        return s
+    def queued(self, s):
+        return [e['id'] for e in s.queue_view()]
+    def test_a_message_sent_while_busy_waits_in_the_bridge_queue(self):
+        s=self.session(); s.state['busy']=True
+        receipt=s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        self.assertEqual(receipt['status'],'queued'); self.assertEqual(receipt['mode'],'queue')
+        self.assertEqual(self.sent,[])                      # nothing reached the runtime
+        self.assertEqual(self.queued(s),['q-1'])
+        self.assertEqual(s.summary()['queued'],1); self.assertFalse(s.summary()['queuePaused'])
+        # The queue is the bridge's, not the client's: it is on disk already.
+        self.assertEqual([e['id'] for e in json.loads(s.path.read_text())['queue']],['q-1'])
+    def test_without_the_queue_flag_a_busy_prompt_is_still_refused(self):
+        s=self.session(); s.state['busy']=True
+        with self.assertRaises(ValueError): s.prompt({'text':'第一条','requestId':'q-1'})
+        self.assertEqual(s.queue_entries(),[])
+    def test_the_same_request_id_is_never_queued_twice(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        again=s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        self.assertEqual(again['status'],'queued')
+        self.assertEqual(self.queued(s),['q-1'])
+        with self.assertRaises(ValueError): s.prompt({'text':'另一条','requestId':'q-1','queue':True})
+    def test_the_queue_goes_out_in_order_when_the_turn_settles(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        s.prompt({'text':'第二条','requestId':'q-2','queue':True})
+        s.state['busy']=False; s.touch(True)                 # the running turn ends
+        self.assertTrue(s.drain_queue())
+        self.assertEqual([m['message'] for m in self.sent],['第一条'])
+        self.assertTrue(s.state['busy'])
+        self.assertEqual(self.queued(s),['q-2'])
+        self.assertEqual(s.state['requests']['q-1']['status'],'submitted')
+        s.state['busy']=False; s.touch(True)
+        self.assertTrue(s.drain_queue())
+        self.assertEqual([m['message'] for m in self.sent],['第一条','第二条'])
+        self.assertEqual(s.queue_entries(),[])
+    def test_a_second_client_reads_the_same_queue(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        snapshot=s.snapshot()
+        self.assertEqual([e['id'] for e in snapshot['queue']],['q-1'])
+        self.assertEqual(snapshot['queue'][0]['text'],'第一条')
+        self.assertFalse(snapshot['queuePaused'])
+        self.assertEqual(s.summary()['queued'],1)
+    def test_the_queue_view_never_carries_stored_attachment_paths(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'看图','requestId':'q-1','queue':True,
+                  'attachments':[{'name':'a.txt','mediaType':'text/plain','data':base64.b64encode(b'hi').decode()}]})
+        self.assertNotIn('attachments',json.dumps(s.queue_view()))
+        self.assertNotIn('attachments',json.dumps(s.snapshot()['queue']))
+        self.assertIn('a.txt',json.dumps(s.state['queue']))
+    def test_stopping_parks_the_queue_and_nothing_is_sent(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        s.pause_queue('已停止，排队消息未发送')
+        self.assertTrue(s.state['queuePaused'])
+        self.assertEqual(s.queue_view()[0]['state'],'parked')
+        self.assertEqual(s.state['requests']['q-1']['status'],'parked')
+        s.state['busy']=False; s.state['stopRequested']=False; s.touch(True)
+        self.assertFalse(s.drain_queue())                    # parked: nothing goes out on its own
+        self.assertEqual(self.sent,[])
+        s.resume_queue()
+        self.assertTrue(s.drain_queue())
+        self.assertEqual([m['message'] for m in self.sent],['第一条'])
+    def test_a_waiting_message_can_be_dropped(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        s.cancel_queued('q-1')
+        self.assertEqual(s.queue_entries(),[])
+        self.assertEqual(s.state['requests']['q-1']['status'],'cancelled')
+        with self.assertRaises(ValueError): s.cancel_queued('q-1')
+    def test_a_queued_message_that_cannot_start_stays_parked(self):
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        s.prompt({'text':'第二条','requestId':'q-2','queue':True})
+        def refuse(value): raise ValueError('远端进程已退出')
+        s.send=refuse
+        s.state['busy']=False; s.touch(True)
+        self.assertFalse(s.drain_queue())                    # a failure is not retried in a loop
+        self.assertTrue(s.state['queuePaused'])
+        self.assertEqual([e['state'] for e in s.queue_view()],['parked','parked'])
+        self.assertEqual(s.state['requests']['q-1']['status'],'parked')
+        self.assertIn('远端进程已退出',s.state['requests']['q-1']['error'])
+    def test_the_queue_survives_a_bridge_restart(self):
+        s=self.session('restarted'); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        with patch.object(broker,'SESSIONS',{}):
+            broker.load()
+            restored=broker.SESSIONS['restarted']
+            self.assertEqual([e['id'] for e in restored.queue_view()],['q-1'])
+            self.assertEqual(restored.state['requests']['q-1']['status'],'queued')
+            restored.send=lambda value: self.sent.append(value)
+            restored.process=type('Process',(),{'poll':lambda self:None})()
+            self.assertTrue(restored.drain_queue())
+        self.assertEqual([m['message'] for m in self.sent],['第一条'])
+    def test_the_queue_keeps_draining_without_a_client(self):
+        self.thread_guard.stop()                             # let the real drain thread run
+        s=self.session(); s.state['busy']=True
+        s.prompt({'text':'第一条','requestId':'q-1','queue':True})
+        s.state['busy']=False; s.touch(True)                 # the client is gone; the turn ends
+        deadline=time.time()+5
+        while time.time()<deadline and not self.sent: time.sleep(0.05)
+        self.assertEqual([m['message'] for m in self.sent],['第一条'])
+
+
+class CommandPassthroughTests(unittest.TestCase):
+    """Which advertised commands Perch can run, and what it says when it cannot."""
+    def setUp(self):
+        broker.TOKEN='test-token'; broker.SESSIONS.clear()
+    def tearDown(self):
+        broker.SESSIONS.clear()
+    def request(self,path,body=None):
+        handler=object.__new__(broker.Handler); raw=json.dumps(body or {}).encode()
+        handler.path=path; handler.headers={'Authorization':'Bearer test-token','Content-Length':str(len(raw))}
+        handler.rfile=io.BytesIO(raw); result=[]
+        handler.respond=lambda code,payload:result.append((code,payload))
+        handler.handle_request(body is not None)
+        return result[0]
+    def acp_session(self, provider='dsh'):
+        s=broker.Session({'id':'acp-commands','provider':provider,'cwd':folder.name,'title':'新对话',
+                          'model':'','thinking':None,'permissionMode':broker.PERMISSION_DEFAULTS[provider],
+                          'busy':False,'archived':False,'updated':0,'revision':0,'completed':0,
+                          'messages':[],'interactions':[],'error':None})
+        s.send=lambda value: None
+        s.process=type('Process',(),{'poll':lambda self:None})()
+        s.state['resume']='session_1'            # session/update is matched on the session id
+        broker.SESSIONS['acp-commands']=s
+        return s
+    def announce(self, s, commands):
+        s.event({'type':'acp_notification','method':'session/update','params':{'sessionId':'session_1','update':{
+            'sessionUpdate':'available_commands_update','availableCommands':commands}}})
+    def test_acp_commands_are_runnable_and_keep_their_input_hint(self):
+        s=self.acp_session()
+        self.announce(s,[{'name':'web','description':'Search the web','input':{'hint':'query to search for'}},
+                         {'name':'test','description':'Run tests'}])
+        # ACP runs advertised commands inside session/prompt, so everything the
+        # agent announces is runnable, and the hint says what the command expects.
+        self.assertEqual(s.snapshot()['commands'],[
+            {'name':'web','description':'Search the web','input':{'hint':'query to search for'},'runnable':True},
+            {'name':'test','description':'Run tests','runnable':True}])
+    def test_acp_command_route_points_at_the_prompt_path(self):
+        s=self.acp_session()
+        self.announce(s,[{'name':'web','description':'Search the web'}])
+        code,payload=self.request('/sessions/acp-commands/command',{'name':'web'})
+        self.assertEqual(code,400)
+        self.assertIn('/web',payload['error'])
+        # Nothing was started: the command rides the prompt the client sends.
+        self.assertIsNone(s.state.get('commandResult'))
+        self.assertIsNone(s.command_id)
+
+
+class ClaudeModelSwitchTests(unittest.TestCase):
+    """A Claude session switches model and effort for its next turn, never mid-turn."""
+    CATALOG=[{'id':'opus','provider':'claude','name':'Opus','thinking':['high','max','low']},
+             {'id':'sonnet','provider':'claude','name':'Sonnet','thinking':['low']}]
+    def setUp(self):
+        broker.TOKEN='test-token'; broker.SESSIONS.clear()
+    def tearDown(self):
+        broker.SESSIONS.clear()
+    def request(self,path,body=None):
+        handler=object.__new__(broker.Handler); raw=json.dumps(body or {}).encode()
+        handler.path=path; handler.headers={'Authorization':'Bearer test-token','Content-Length':str(len(raw))}
+        handler.rfile=io.BytesIO(raw); result=[]
+        handler.respond=lambda code,payload:result.append((code,payload))
+        handler.handle_request(body is not None)
+        return result[0]
+    def claude_session(self, model='opus', thinking='high', busy=False):
+        s=broker.Session({'id':'claude-switch','provider':'claude','cwd':folder.name,'title':'Claude',
+                          'model':model,'thinking':thinking,'permissionMode':'default','busy':busy,
+                          'archived':False,'updated':0,'revision':0,'completed':0,
+                          'messages':[],'interactions':[],'error':None})
+        s.sent=[]
+        s.send=lambda value: s.sent.append(value)
+        s.process=type('Process',(),{'poll':lambda self:None})()
+        broker.SESSIONS['claude-switch']=s
+        return s
+    def test_model_switch_validates_and_tells_the_worker(self):
+        s=self.claude_session()
+        with patch.object(broker,'claude_catalog',return_value=self.CATALOG):
+            code,_=self.request('/sessions/claude-switch/model',{'provider':'claude','model':'sonnet'})
+        self.assertEqual(code,200)
+        self.assertEqual(s.state['model'],'sonnet')
+        # Sonnet declares only 'low', so the carried effort is dropped rather than sent.
+        self.assertIsNone(s.state['thinking'])
+        self.assertEqual(s.sent,[{'type':'set_model','model':'sonnet'}])
+    def test_model_switch_keeps_an_effort_the_new_model_still_takes(self):
+        s=self.claude_session(model='sonnet',thinking='low')
+        with patch.object(broker,'claude_catalog',return_value=self.CATALOG):
+            code,_=self.request('/sessions/claude-switch/model',{'provider':'claude','model':'opus'})
+        self.assertEqual(code,200)
+        self.assertEqual((s.state['model'],s.state['thinking']),('opus','low'))
+    def test_unknown_model_and_foreign_provider_are_refused(self):
+        s=self.claude_session()
+        with patch.object(broker,'claude_catalog',return_value=self.CATALOG):
+            self.assertEqual(self.request('/sessions/claude-switch/model',{'provider':'claude','model':'gpt'})[0],400)
+            self.assertEqual(self.request('/sessions/claude-switch/model',{'provider':'openai','model':'opus'})[0],400)
+        # A refused switch leaves the session exactly as it was.
+        self.assertEqual((s.state['model'],s.state['thinking']),('opus','high'))
+        self.assertEqual(s.sent,[])
+    def test_clearing_the_model_returns_to_the_runtime_default(self):
+        s=self.claude_session()
+        code,_=self.request('/sessions/claude-switch/model',{'provider':'claude','model':''})
+        self.assertEqual(code,200)
+        self.assertEqual((s.state['model'],s.state['thinking']),('',None))
+        self.assertEqual(s.sent,[{'type':'set_model','model':''}])
+    def test_effort_switch_validates_against_the_catalog(self):
+        s=self.claude_session()
+        with patch.object(broker,'claude_catalog',return_value=self.CATALOG):
+            code,_=self.request('/sessions/claude-switch/thinking',{'level':'max'})
+            self.assertEqual(code,200)
+            self.assertEqual(s.state['thinking'],'max')
+            self.assertEqual(s.sent,[{'type':'set_thinking','level':'max'}])
+            # A level no model declares, a level this model does not take, and a
+            # default model that takes no effort at all.
+            self.assertEqual(self.request('/sessions/claude-switch/thinking',{'level':'ultra'})[0],400)
+            s.state['model']='sonnet'
+            self.assertEqual(self.request('/sessions/claude-switch/thinking',{'level':'max'})[0],400)
+            s.state['model']=''
+            self.assertEqual(self.request('/sessions/claude-switch/thinking',{'level':'low'})[0],400)
+        self.assertEqual(s.state['thinking'],'max')
+    def test_switch_waits_for_an_idle_session(self):
+        s=self.claude_session(busy=True)
+        with patch.object(broker,'claude_catalog',return_value=self.CATALOG):
+            self.assertEqual(self.request('/sessions/claude-switch/model',{'provider':'claude','model':'sonnet'})[0],400)
+            self.assertEqual(self.request('/sessions/claude-switch/thinking',{'level':'max'})[0],400)
+        self.assertEqual((s.state['model'],s.state['thinking']),('opus','high'))
+        self.assertEqual(s.sent,[])
 
 
 if __name__=='__main__': unittest.main()

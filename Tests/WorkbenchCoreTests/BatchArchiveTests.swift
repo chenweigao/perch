@@ -28,7 +28,7 @@ func checkBatchArchive() throws {
     precondition(subject("pending", queuedMessages: 2).block == .queued)
     precondition(subject("gone", online: false).block == .offline)
     precondition(subject("done", archived: true).block == .alreadyArchived)
-    // A Herdr terminal reporting idle carries no turn-completion semantics.
+    // A legacy terminal session reporting idle carries no turn-completion semantics.
     precondition(subject("shell", kind: .terminal, hasCompletionSignal: false).block == .noCompletionSignal)
     // Running outranks starred so the reason shown is the one that blocks soonest.
     precondition(subject("both", busy: true, starred: true).block == .running)

@@ -1,8 +1,8 @@
 import Foundation
 
 public enum SessionKind: String, Codable, Sendable {
-    // terminal stays only for decoding hosts/sessions saved while Herdr panes
-    // existed; nothing produces it anymore.
+    // terminal stays only for decoding hosts/sessions saved while the remote
+    // terminal layer still existed (removed 2026-11-02); nothing produces it anymore.
     case terminal, kimi, omp, qoder, qoderintl, dsh, codex, claude, agy
     public var symbol: String {
         [Self.terminal: "terminal", .kimi: "sparkles", .omp: "bolt", .qoder: "curlybraces", .qoderintl: "curlybraces",
@@ -21,6 +21,11 @@ public enum SessionKind: String, Codable, Sendable {
         case .agy: return "Antigravity"
         }
     }
+    /// ACP agents run their advertised commands inside session/prompt: the client
+    /// includes the command text in a regular prompt (ACP v1 "Slash Commands"), so
+    /// a command draft is an ordinary message for them. The other runtimes need
+    /// the bridge's own command route, which only knows /compact.
+    public var runsCommandsInPrompt: Bool { self == .kimi || self == .dsh || self == .agy }
 }
 
 public struct SessionReference: Codable, Hashable, Identifiable, Sendable {
@@ -44,7 +49,7 @@ public struct SessionReference: Codable, Hashable, Identifiable, Sendable {
 public enum WorkspaceDestination: String, Codable, Sendable { case home, session }
 
 public enum WorkQueueSection: String, CaseIterable, Sendable {
-    case attention = "等你处理", review = "待查看结果", running = "运行中", other = "其他会话"
+    case attention = "等你处理", review = "待查看结果", running = "运行中", other = "其他会话"  // l10n-key
 }
 
 public struct WorkspaceSession: Identifiable, Equatable, Sendable {

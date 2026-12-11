@@ -2,7 +2,7 @@ import Foundation
 
 /// Filters shared by local and remote conversations. Environment scope is selected separately.
 public enum SidebarRecentFilter: String, CaseIterable {
-    case all = "全部会话", running = "运行中"
+    case all = "全部会话", running = "运行中"  // l10n-key
 }
 
 /// The day group of a recent session in the flat sidebar list, like Qoder's
