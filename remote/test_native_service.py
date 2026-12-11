@@ -1749,6 +1749,11 @@ class HandlerContractTests(unittest.TestCase):
         process_guard.start(); self.addCleanup(process_guard.stop)
         catalog_guard=patch.object(broker,'claude_catalog',return_value=[])
         catalog_guard.start(); self.addCleanup(catalog_guard.stop)
+        # Discovery resolves the selected omp before it shells out. Without this a
+        # machine that has no omp never reaches the patched run, and the tests that
+        # drive discovery through it would pass without ever exercising it.
+        omp_guard=patch.object(broker,'omp_binary',return_value='/fixture/omp')
+        omp_guard.start(); self.addCleanup(omp_guard.stop)
         broker.TOKEN='test-token'; broker.SESSIONS.clear(); broker.MODELS=None; broker.AGY_MODELS=[]
         self.s=broker.Session(dict(id='contract',provider='omp',cwd=folder.name,title='Test',model='',
             busy=False,archived=False,updated=0,revision=0,completed=0,messages=[],interactions=[],error=None))
