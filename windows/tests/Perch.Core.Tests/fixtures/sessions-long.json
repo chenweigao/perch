@@ -1,0 +1,36 @@
+{
+  "sessions": [
+    {
+      "id": "ses-long",
+      "provider": "codex",
+      "title": "长会话",
+      "cwd": "/home/developer/repo",
+      "busy": false,
+      "archived": false,
+      "updated": 1760000000.0,
+      "revision": 1,
+      "completed": 0,
+      "model": "gpt-5-codex",
+      "error": null,
+      "pending": 0,
+      "cancelled": false,
+      "thinking": "medium",
+      "context": null,
+      "permission": {
+        "selected": "workspace-ask",
+        "options": [
+          "read-only",
+          "workspace-ask",
+          "workspace-auto",
+          "full-access"
+        ],
+        "scope": "new-session"
+      },
+      "turnId": null,
+      "turnState": null,
+      "steer": true,
+      "runningSubagents": 0,
+      "qoderRequestedModel": null
+    }
+  ]
+}

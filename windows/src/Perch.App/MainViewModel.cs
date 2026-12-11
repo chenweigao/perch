@@ -93,6 +93,7 @@ public sealed class MainViewModel : Observable, ISessionObserver
     private bool _isBusy;
     private bool _isSending;
     private bool _isCancelling;
+    private bool _isLoadingOlder;
 
     public SessionRow? SelectedSession
     {
@@ -121,6 +122,15 @@ public sealed class MainViewModel : Observable, ISessionObserver
     public bool CanSend => IsOnline && SelectedSession is not null && !IsSending && !string.IsNullOrWhiteSpace(Composer);
     public bool CanCancel => IsOnline && IsBusy && !IsCancelling;
     public bool HasInteractions => Interactions.Count > 0;
+
+    /// Whether the held window still has older messages the bridge can serve.
+    public bool HasOlder => _controller?.Transcript?.HasOlder == true;
+    public bool IsLoadingOlder
+    {
+        get => _isLoadingOlder;
+        private set { if (Set(ref _isLoadingOlder, value)) OnPropertyChanged(nameof(CanLoadOlder)); }
+    }
+    public bool CanLoadOlder => IsOnline && HasOlder && !IsLoadingOlder;
 
     public int? ParsePort() => int.TryParse(RemotePort.Trim(), out var port) && port is >= 1 and <= 65535 ? port : null;
 
@@ -243,6 +253,7 @@ public sealed class MainViewModel : Observable, ISessionObserver
         OnPropertyChanged(nameof(HasInteractions));
         OnPropertyChanged(nameof(CanSend));
         OnPropertyChanged(nameof(CanCancel));
+        RaiseHistoryGates();
         StatusText = "正在断开…";
         try
         {
@@ -307,6 +318,33 @@ public sealed class MainViewModel : Observable, ISessionObserver
         }
     }
 
+    /// Reads one page of older messages. Returns true when the window now starts earlier
+    /// than it did, which is what lets the view keep the reader's place. A page that does
+    /// not join the held window is never appended: the controller re-reads the first page
+    /// instead, and a refusal from the bridge is shown, not retried.
+    public async Task<bool> LoadOlderAsync()
+    {
+        var controller = _controller;
+        if (controller is null || IsLoadingOlder) return false;
+        var startBefore = controller.Transcript?.Start;
+        IsLoadingOlder = true;
+        try
+        {
+            await controller.LoadOlderAsync(CancellationToken.None);
+        }
+        catch (PerchException ex)
+        {
+            ErrorText = ex.Message;
+            return false;
+        }
+        finally
+        {
+            IsLoadingOlder = false;
+            RaiseHistoryGates();
+        }
+        return controller.Transcript is { } transcript && startBefore is { } before && transcript.Start < before;
+    }
+
     /// Cancels the current turn only — distinct from disconnect, which never touches the
     /// remote agent.
     public async Task CancelTurnAsync()
@@ -336,6 +374,7 @@ public sealed class MainViewModel : Observable, ISessionObserver
         var controller = _controller;
         if (controller is null) return;
         IsOnline = controller.ConnectionState == ConnectionState.Online;
+        RaiseHistoryGates();
         StatusText = controller.ConnectionState switch
         {
             ConnectionState.Online => "已连接：" + Destination.Trim(),
@@ -357,6 +396,8 @@ public sealed class MainViewModel : Observable, ISessionObserver
             Messages.Clear();
             Interactions.Clear();
             IsBusy = false;
+            OnPropertyChanged(nameof(HasInteractions));
+            RaiseHistoryGates();
             return;
         }
         var row = Sessions.FirstOrDefault(s => s.Id == selectedId);
@@ -445,10 +486,19 @@ public sealed class MainViewModel : Observable, ISessionObserver
             foreach (var row in next) Interactions.Add(row);
         }
         OnPropertyChanged(nameof(HasInteractions));
+        RaiseHistoryGates();
 
         IsBusy = controller?.Snapshot?.Busy == true ||
                  (controller?.SelectedSession?.Busy ?? false);
         if (controller?.Snapshot?.Error is { } snapshotError) ErrorText = snapshotError;
+    }
+
+    /// Whether an older page can be read changes with the transcript, the selection and
+    /// the connection, none of which go through one callback.
+    private void RaiseHistoryGates()
+    {
+        OnPropertyChanged(nameof(HasOlder));
+        OnPropertyChanged(nameof(CanLoadOlder));
     }
 
     private void OnUi(Action action)

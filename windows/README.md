@@ -9,7 +9,8 @@ herdrm. It talks to the same remote bridge as the macOS client —
 `remote/native-agent-service.py` (bridge protocol **v10**) — over an SSH loopback forward.
 
 > **Scope of this MVP.** Connect to an already-running bridge, list sessions, open a
-> session, load and incrementally stream its messages, send a message, answer a pending
+> session, load and incrementally stream its messages, page back through older history,
+> send a message, answer a pending
 > approval or question, and cancel the current turn. It supports the existing `codex`
 > sessions the bridge already serves. It does **not** install or start the remote service
 > or create sessions. A pending approval is answered **only** by an explicit click:
@@ -62,6 +63,12 @@ reconnecting, and disconnecting while a connection is starting. They do not rend
 or click the window, start real SSH, inspect a real token-file ACL, or use live agents.
 CI results are recorded on the PR; the manual acceptance below remains pending.
 
+**History paging was added later, on a Linux host that has neither the .NET SDK nor
+PowerShell.** The paging code and its tests were therefore never executed on the
+development host: they are checked only by the CI jobs above. The **加载更早的记录**
+button and its scroll anchoring have **no automated coverage at all** — they need the
+manual acceptance step below on a real Windows machine.
+
 ---
 
 ## Layout
@@ -108,6 +115,7 @@ shapes are the ones in `windows/tests/.../fixtures/`, generated from that file.
 | Verify connection | `GET /health` | `version` must equal `SERVICE_VERSION` (12). Older → “update the bridge”; newer → “update Perch”. Also reads `implementation`/`startedAt`. |
 | List sessions | `GET /sessions` | `SessionSummary[]`; sorted newest-`updated` first for the sidebar. |
 | Open a session | `GET /sessions/{id}?turns=25` | First paged read establishes `history.epoch/start/total`. |
+| Load an older page | `GET /sessions/{id}?epoch={e}&turns=50&before={n}` | `before` is the held `history.start`; the bridge refuses a stale `epoch` with 400. The page is **prepended only** when its `history.end` equals the held `start` and its message count fills exactly that gap — otherwise nothing is appended and the first page is re-read. |
 | Poll for updates | `GET /sessions/{id}?revision={r}&start={s}&epoch={e}` | Streaming is **revision polling with deltas**, not SSE/WebSocket. Returns `{"unchanged":true}` when `revision` matches, else a snapshot whose `history.indices` name the changed message positions. |
 | Send (idle) | `POST /sessions/{id}/prompt` `{requestId,text}` | `requestId` makes a resend idempotent; the bridge echoes the user message under that id. |
 | Send (busy) | `POST /sessions/{id}/steer` `{requestId,text}` | Codex running guidance; only when the snapshot says the turn is live. |
@@ -115,9 +123,9 @@ shapes are the ones in `windows/tests/.../fixtures/`, generated from that file.
 | Cancel turn | `POST /sessions/{id}/abort` `{turnId}` | `turnId` must match the live turn or the bridge answers “轮次已变化”. **Distinct from disconnect.** |
 | Answer a pending request | `POST /sessions/{id}/answer` | Body is derived from the request's own shape (`allow` / `value` / `cancelled` / `answers` / `planRevision`+`decision`); a decision that does not belong to that shape is refused before anything is sent. |
 
-That is the whole surface the MVP uses. The bridge also serves `/models`, `/setup` and
-older-page reads (`?before=`); this client deliberately does not call them, so it carries
-no route builders or decoders for them.
+That is the whole surface the MVP uses. The bridge also serves `/models` and `/setup`;
+this client deliberately does not call them, so it carries no route builders or decoders
+for them.
 
 **Auth.** `Authorization: Bearer <token>` on every request. The bridge compares it in
 constant time (`hmac.compare_digest`) and answers **401** otherwise. The client treats 401
@@ -129,6 +137,17 @@ delta names only changed indices. `State/Transcript.cs` merges by index — so r
 polls replace the streaming reply in place instead of re-appending it. The
 `epoch` / `baseRevision` / `start` guards force a clean full re-read when history was
 replaced, a tick was missed, or the window moved, instead of corrupting the transcript.
+
+**Paging backwards.** **加载更早的记录** reads one older page and prepends it; the reader's
+scroll position is restored so the text they were looking at stays put. Paging keeps the
+held `revision` and `total` (an older page only widens the window backwards) and records
+that the window grew. A delta that was already in flight names positions of the *narrower*
+window, so it is dropped rather than merged — and dropping it costs nothing, because the
+next poll asks for the widened window at the same base revision. A refused read (a stale
+epoch, a page that does not end exactly where the held window starts, or a page whose
+count does not fill the gap) appends **nothing**: the client falls back to a clean
+first-page re-read. A page that arrives after the selection changed is discarded, so an
+older session's history can never appear under the new one.
 
 **Approvals.** `snapshot.interactions[]` carries pending approvals/questions (e.g.
 `name: "shell"`, `input.command`). `State/InteractionAnswer.cs` derives from each
@@ -226,21 +245,28 @@ bridge:
    it must not duplicate or re-append text across polls.
 4. **Switch sessions.** While a reply streams, switch to another session and back. The old
    session's content must never appear under the new selection.
-5. **Send.** Send a message containing Chinese, emoji, spaces, quotes and shell
+5. **Page backwards.** In a session longer than one page, click **加载更早的记录**: older
+   messages appear **above** the current ones with no duplicates and no gap, and the line
+   you were reading stays where it was. Click again until the button disappears (start of
+   history). While a reply streams, page back and forth — nothing may be re-appended. Then
+   switch sessions while a page loads: the other session must not gain the older messages.
+   Restart/compact the session on the host (new `epoch`) and click again: it must re-read
+   cleanly rather than mixing two histories.
+6. **Send.** Send a message containing Chinese, emoji, spaces, quotes and shell
    metacharacters (e.g. `中文 🚀 C:\路径 空格 "引号" && \`whoami\``). Confirm it is delivered
    verbatim and the user bubble shows it unchanged.
-6. **Cancel vs disconnect.** With a turn running, click **取消回合** — the turn stops but
+7. **Cancel vs disconnect.** With a turn running, click **取消回合** — the turn stops but
    the connection stays. Then click **断开** — the local `ssh.exe` exits, the UI goes
    offline, but the remote bridge/agent is untouched (verify on the host).
-7. **Approval.** Trigger a command that needs approval. The card must show the request and
+8. **Approval.** Trigger a command that needs approval. The card must show the request and
    its own decisions; nothing may happen until you click. Click **拒绝** — the agent must
    be denied, and clicking again must show the bridge's refusal rather than a second
    answer. Reconnect while a request is pending: it must still be pending afterwards, never
    answered on its own.
-8. **Failure paths.** Kill the SSH connection (drop VPN): the UI reports a fault and offers
+9. **Failure paths.** Kill the SSH connection (drop VPN): the UI reports a fault and offers
    reconnect without crashing or leaking the token.
-9. **Token file ACL.** Point at a token file readable by `Users`: it must be refused. Point
-   at one readable only by you: it loads.
+10. **Token file ACL.** Point at a token file readable by `Users`: it must be refused. Point
+    at one readable only by you: it loads.
 
 ---
 
@@ -248,10 +274,10 @@ bridge:
 
 - **No session creation, model switch, archive, delete, subagents, or attachments** — the
   bridge supports them, this MVP intentionally does not surface them.
-- **Only the latest history page is loaded.** The bridge supports older-page reads
-  (`?before=`), but this MVP shows the most recent `turns=25` window of the selected
-  session and does not scroll further back. The delta-merge guards still hold if a full
-  re-read is ever forced.
+- **Paging backwards is manual, one page per click.** **加载更早的记录** appears only while
+  `history.start > 0`; there is no infinite scroll and no page-size control, and the
+  transcript holds every page it has read (the bridge caps a single older page at 500
+  messages).
 - `codex` sessions only; other providers are listed if the bridge returns them but the
   send path assumes Codex steering semantics (steer is gated on the session's declared
   `steer` capability, else it falls back to `prompt`).

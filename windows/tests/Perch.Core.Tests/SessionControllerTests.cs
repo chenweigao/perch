@@ -28,6 +28,15 @@ public sealed class FixtureBridge : IBridgeTransport
     public string? AnswerError { get; set; }
     public int AnswerStatus { get; set; } = 400;
 
+    /// Holds every older-page read (`before=`) until the gate opens, so a test can change
+    /// the selection while one is genuinely in flight.
+    public Task? OlderGate { get; set; }
+
+    /// Makes an older-page read fail the way the bridge refuses a cursor whose epoch has
+    /// been replaced.
+    public string? OlderError { get; set; }
+    public int OlderErrorStatus { get; set; } = 400;
+
     public FixtureBridge()
     {
         _routes = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -40,6 +49,13 @@ public sealed class FixtureBridge : IBridgeTransport
     public FixtureBridge WithSnapshot(string sessionPath, string fixture)
     {
         _routes[sessionPath] = Fixtures.Raw(fixture);
+        return this;
+    }
+
+    /// Serves another catalog fixture, for sessions the default catalog does not list.
+    public FixtureBridge WithCatalog(string fixture)
+    {
+        _routes["/sessions"] = Fixtures.Raw(fixture);
         return this;
     }
 
@@ -72,6 +88,11 @@ public sealed class FixtureBridge : IBridgeTransport
             if (NextError is not null) throw new BridgeException(NextError) { StatusCode = 400 };
             var receipt = NextReceipt ?? Fixtures.Read<RequestReceipt>("prompt-receipt.json");
             return BridgeJson.Write(receipt);
+        }
+        if (request.PathAndQuery.Contains("before=", StringComparison.Ordinal))
+        {
+            if (OlderGate is not null) await OlderGate;
+            if (OlderError is not null) throw new BridgeException(OlderError) { StatusCode = OlderErrorStatus };
         }
         if (_routes.TryGetValue(request.PathAndQuery, out var body))
             return body;
@@ -582,6 +603,185 @@ public class SessionControllerTests
     }
 
     [Fact]
+    public async Task LoadingAnOlderPagePrependsItAndKeepsTheWindow()
+    {
+        var bridge = new FixtureBridge()
+            .WithCatalog("sessions-long.json")
+            .WithSnapshot("/sessions/ses-long?turns=25", "session-snapshot-long-paged.json")
+            .WithSnapshot(OlderPath(110), "session-snapshot-long-older.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-long");
+        await controller.PollOnceAsync(default);
+        Assert.Equal(110, controller.Transcript!.Start);
+
+        Assert.True(await controller.LoadOlderAsync(default));
+
+        Assert.Equal(10, controller.Transcript.Start);
+        Assert.Equal(150, controller.Transcript.Messages.Count);
+        Assert.Equal("req-long-5", controller.Transcript.Messages[0].Id);
+        Assert.Equal("codex:long-79", controller.Transcript.Messages[^1].Id);
+        Assert.True(controller.Transcript.HasOlder);
+        // Nothing was appended twice.
+        Assert.Equal(150, controller.Transcript.Messages.Select(m => m.Id).Distinct().Count());
+        Assert.Contains(bridge.Requests, r => r.PathAndQuery == OlderPath(110));
+    }
+
+    [Fact]
+    public async Task LoadingOlderTwiceReachesTheStartOfHistory()
+    {
+        var bridge = new FixtureBridge()
+            .WithCatalog("sessions-long.json")
+            .WithSnapshot("/sessions/ses-long?turns=25", "session-snapshot-long-paged.json")
+            .WithSnapshot(OlderPath(110), "session-snapshot-long-older.json")
+            .WithSnapshot(OlderPath(10), "session-snapshot-long-oldest.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-long");
+        await controller.PollOnceAsync(default);
+
+        Assert.True(await controller.LoadOlderAsync(default));
+        Assert.True(await controller.LoadOlderAsync(default));
+
+        Assert.Equal(0, controller.Transcript!.Start);
+        Assert.False(controller.Transcript.HasOlder);
+        Assert.Equal(160, controller.Transcript.Messages.Count);
+        Assert.Equal("req-long-0", controller.Transcript.Messages[0].Id);
+    }
+
+    [Fact]
+    public async Task ARefusedOlderReadEndsInACleanFirstPageReread()
+    {
+        var bridge = new FixtureBridge()
+            .WithCatalog("sessions-long.json")
+            .WithSnapshot("/sessions/ses-long?turns=25", "session-snapshot-long-paged.json")
+            .WithSnapshot(OlderPath(110), "session-snapshot-long-older.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-long");
+        await controller.PollOnceAsync(default);
+        // History was replaced under this epoch: the bridge refuses the cursor, exactly as
+        // the error fixture shows.
+        bridge.OlderError = "History changed; reopen the conversation";
+
+        Assert.True(await controller.LoadOlderAsync(default));
+
+        // The window was replaced, not extended: nothing of the refused page leaked in,
+        // and the messages held are not duplicated.
+        Assert.Equal(110, controller.Transcript!.Start);
+        Assert.Equal(50, controller.Transcript.Messages.Count);
+        Assert.DoesNotContain(controller.Transcript.Messages, m => m.Id == "req-long-5");
+        Assert.Equal(1, bridge.Requests.Count(r => r.PathAndQuery.Contains("before=")));
+        Assert.Equal(2, bridge.Requests.Count(r => r.PathAndQuery == "/sessions/ses-long?turns=25"));
+    }
+
+    [Fact]
+    public async Task AnOlderPageThatDoesNotJoinTheWindowIsNeverAppended()
+    {
+        var bridge = new FixtureBridge()
+            .WithCatalog("sessions-long.json")
+            .WithSnapshot("/sessions/ses-long?turns=25", "session-snapshot-long-paged.json")
+            // A page that ends at position 10 cannot join a window that starts at 110.
+            .WithSnapshot(OlderPath(110), "session-snapshot-long-oldest.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-long");
+        await controller.PollOnceAsync(default);
+
+        Assert.True(await controller.LoadOlderAsync(default));
+
+        Assert.Equal(110, controller.Transcript!.Start);
+        Assert.Equal(50, controller.Transcript.Messages.Count);
+        Assert.DoesNotContain(controller.Transcript.Messages, m => m.Id == "req-long-0");
+        Assert.Equal(2, bridge.Requests.Count(r => r.PathAndQuery == "/sessions/ses-long?turns=25"));
+    }
+
+    [Fact]
+    public async Task AnOlderPageThatArrivesAfterASelectionChangeIsDiscarded()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bridge = new FixtureBridge()
+            .WithJson("/sessions", MergedCatalog())
+            .WithSnapshot("/sessions/ses-long?turns=25", "session-snapshot-long-paged.json")
+            .WithSnapshot(OlderPath(110), "session-snapshot-long-older.json")
+            .WithSnapshot("/sessions/ses-idle?turns=25", "session-snapshot-idle.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-long");
+        await controller.PollOnceAsync(default);
+        bridge.OlderGate = gate.Task;
+
+        var loading = controller.LoadOlderAsync(default);
+        await WaitUntil(() => bridge.Requests.Any(r => r.PathAndQuery.Contains("before=")));
+        controller.Select("ses-idle");   // the reader moves on while the page is in flight
+        gate.SetResult();
+
+        Assert.False(await loading);
+        await controller.PollOnceAsync(default);
+
+        // The late page for ses-long never reaches the session now on screen.
+        Assert.Equal("ses-idle", controller.Transcript!.SessionId);
+        Assert.DoesNotContain(controller.Transcript.Messages, m => m.Id.StartsWith("req-long-", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task OnlyOneOlderPageIsReadAtATime()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bridge = new FixtureBridge()
+            .WithCatalog("sessions-long.json")
+            .WithSnapshot("/sessions/ses-long?turns=25", "session-snapshot-long-paged.json")
+            .WithSnapshot(OlderPath(110), "session-snapshot-long-older.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-long");
+        await controller.PollOnceAsync(default);
+        bridge.OlderGate = gate.Task;
+
+        var first = controller.LoadOlderAsync(default);
+        await WaitUntil(() => bridge.Requests.Any(r => r.PathAndQuery.Contains("before=")));
+        Assert.False(await controller.LoadOlderAsync(default));
+
+        gate.SetResult();
+        Assert.True(await first);
+        Assert.Equal(1, bridge.Requests.Count(r => r.PathAndQuery.Contains("before=")));
+    }
+
+    [Fact]
+    public async Task LoadingOlderWhileOfflineIsRefusedAndNothingIsSent()
+    {
+        var bridge = new FixtureBridge()
+            .WithCatalog("sessions-long.json")
+            .WithSnapshot("/sessions/ses-long?turns=25", "session-snapshot-long-paged.json")
+            .WithSnapshot(OlderPath(110), "session-snapshot-long-older.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-long");
+        await controller.PollOnceAsync(default);
+
+        controller.MarkOffline();
+
+        await Assert.ThrowsAsync<PerchException>(() => controller.LoadOlderAsync(default));
+        Assert.DoesNotContain(bridge.Requests, r => r.PathAndQuery.Contains("before="));
+    }
+
+    [Fact]
+    public async Task LoadingOlderWithNothingOlderSendsNothing()
+    {
+        var bridge = new FixtureBridge()
+            .WithSnapshot("/sessions/ses-idle?turns=25", "session-snapshot-idle.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-idle");
+        await controller.PollOnceAsync(default);
+        Assert.False(controller.Transcript!.HasOlder);
+
+        Assert.False(await controller.LoadOlderAsync(default));
+
+        Assert.DoesNotContain(bridge.Requests, r => r.PathAndQuery.Contains("before="));
+    }
+
+    [Fact]
     public async Task DisconnectMarksOfflineAndDoesNotAbortTheRemoteTurn()
     {
         var bridge = new FixtureBridge()
@@ -638,6 +838,24 @@ public class SessionControllerTests
     {
         var snapshot = Fixtures.Read<BridgeSnapshot>("session-snapshot-paged.json");
         return snapshot.History!.Epoch;
+    }
+
+    /// The older-page route the client builds for `ses-long`: epoch, page size, cursor.
+    private static string OlderPath(int before) =>
+        "/sessions/ses-long?epoch=" + LongEpoch() + "&turns=50&before=" + before;
+
+    private static string LongEpoch() =>
+        Fixtures.Read<BridgeSnapshot>("session-snapshot-long-paged.json").History!.Epoch;
+
+    /// The long session alongside the default catalog's sessions, so a test can switch
+    /// away from it while an older page is in flight.
+    private static string MergedCatalog()
+    {
+        var catalog = Fixtures.ReadNode("sessions-long.json").AsObject();
+        var sessions = catalog["sessions"]!.AsArray();
+        foreach (var session in Fixtures.ReadNode("sessions.json").AsObject()["sessions"]!.AsArray())
+            sessions.Add(System.Text.Json.Nodes.JsonNode.Parse(session!.ToJsonString())!);
+        return catalog.ToJsonString();
     }
 
     private static async Task WaitUntil(Func<bool> condition)

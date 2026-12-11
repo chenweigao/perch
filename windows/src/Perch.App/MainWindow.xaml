@@ -249,9 +249,21 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <ScrollViewer Grid.Row="0" x:Name="TranscriptScroll" VerticalScrollBarVisibility="Auto" Padding="12">
-                    <ItemsControl ItemsSource="{Binding Messages}" ItemTemplate="{StaticResource MessageTemplate}"/>
-                </ScrollViewer>
+                <Grid Grid.Row="0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Older pages are read on demand, one page at a time. -->
+                    <Button Grid.Row="0" Content="加载更早的记录" Click="LoadOlder_Click" Margin="12,8,12,0"
+                            HorizontalAlignment="Left" IsEnabled="{Binding CanLoadOlder}"
+                            Visibility="{Binding HasOlder, Converter={StaticResource BoolToVisibility}}"/>
+
+                    <ScrollViewer Grid.Row="1" x:Name="TranscriptScroll" VerticalScrollBarVisibility="Auto" Padding="12">
+                        <ItemsControl ItemsSource="{Binding Messages}" ItemTemplate="{StaticResource MessageTemplate}"/>
+                    </ScrollViewer>
+                </Grid>
 
                 <Border Grid.Row="1" Padding="12,4"
                         Visibility="{Binding HasInteractions, Converter={StaticResource BoolToVisibility}}">

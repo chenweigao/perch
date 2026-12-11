@@ -62,6 +62,21 @@ public partial class MainWindow : Window
 
     private async void Cancel_Click(object sender, RoutedEventArgs e) => await _viewModel.CancelTurnAsync();
 
+    /// Reads one older page. The page is prepended above what the reader is looking at,
+    /// so the scroll position moves down by exactly the height that was added and the
+    /// message they were reading stays where it was.
+    private async void LoadOlder_Click(object sender, RoutedEventArgs e)
+    {
+        var offset = TranscriptScroll.VerticalOffset;
+        var extent = TranscriptScroll.ExtentHeight;
+        if (!await _viewModel.LoadOlderAsync()) return;
+        // Let the queued transcript rebuild run before measuring the new extent.
+        await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+        TranscriptScroll.UpdateLayout();
+        var added = TranscriptScroll.ExtentHeight - extent;
+        if (added > 0) TranscriptScroll.ScrollToVerticalOffset(offset + added);
+    }
+
     // --- Pending approvals and questions: only these handlers submit a decision, and
     // each one carries the decision the reader clicked. Nothing answers on its own. ---
 

@@ -17,15 +17,17 @@ public static class BridgeRoutes
     public static string Session(string id) => "/sessions/" + UrlEncode(id);
 
     /// A snapshot read. `revision` asks for a delta, `start`/`epoch` pin the history
-    /// window, `turns` pages it.
+    /// window, `turns` pages it, and `before` reads the page of an earlier window that
+    /// ends at that absolute position.
     public static string SessionSnapshot(string id, int? revision = null, int? start = null,
-        string? epoch = null, int? turns = null)
+        string? epoch = null, int? turns = null, int? before = null)
     {
         var query = new List<string>();
         if (revision is not null) query.Add("revision=" + revision.Value.ToString(CultureInfo.InvariantCulture));
         if (start is not null) query.Add("start=" + start.Value.ToString(CultureInfo.InvariantCulture));
         if (!string.IsNullOrEmpty(epoch)) query.Add("epoch=" + UrlEncode(epoch));
         if (turns is not null) query.Add("turns=" + turns.Value.ToString(CultureInfo.InvariantCulture));
+        if (before is not null) query.Add("before=" + before.Value.ToString(CultureInfo.InvariantCulture));
         var path = Session(id);
         return query.Count == 0 ? path : path + "?" + string.Join('&', query);
     }
@@ -76,7 +78,7 @@ public sealed class BridgeClient
 
     public async Task<SnapshotResponse> SnapshotAsync(string id, SnapshotQuery query, CancellationToken cancellationToken = default)
     {
-        var path = BridgeRoutes.SessionSnapshot(id, query.Revision, query.Start, query.Epoch, query.Turns);
+        var path = BridgeRoutes.SessionSnapshot(id, query.Revision, query.Start, query.Epoch, query.Turns, query.Before);
         var body = await _transport.SendAsync(new BridgeRequest("GET", path, null), cancellationToken).ConfigureAwait(false);
         return SnapshotResponse.Parse(body);
     }
@@ -126,13 +128,21 @@ public sealed class BridgeClient
 }
 
 /// The snapshot query for one poll. Mirrors the macOS client's suffix logic.
-public sealed record SnapshotQuery(int? Revision = null, int? Start = null, string? Epoch = null, int? Turns = null)
+public sealed record SnapshotQuery(int? Revision = null, int? Start = null, string? Epoch = null,
+    int? Turns = null, int? Before = null)
 {
     /// First read of a selection: a paged snapshot that establishes the window.
     public static SnapshotQuery FirstPage(int turns = 25) => new(Turns: turns);
 
     /// Delta read pinned to the window the client already holds.
     public static SnapshotQuery Delta(int revision, int start, string epoch) => new(Revision: revision, Start: start, Epoch: epoch);
+
+    /// The page of older messages that ends at absolute position `before`. The epoch
+    /// pins it to the history the held window belongs to: the bridge refuses a `before`
+    /// read whose epoch has been replaced rather than answering with another epoch's
+    /// positions.
+    public static SnapshotQuery OlderPage(int before, string epoch, int turns = 50) =>
+        new(Epoch: epoch, Turns: turns, Before: before);
 }
 
 

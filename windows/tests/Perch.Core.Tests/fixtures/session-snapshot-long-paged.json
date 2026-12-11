@@ -1,0 +1,594 @@
+{
+  "id": "ses-long",
+  "provider": "codex",
+  "title": "长会话",
+  "cwd": "/home/developer/repo",
+  "model": "gpt-5-codex",
+  "thinking": "medium",
+  "permissionMode": "workspace-ask",
+  "busy": false,
+  "archived": false,
+  "updated": 1760000000.0,
+  "revision": 1,
+  "completed": 0,
+  "interactions": [],
+  "error": null,
+  "codexHome": "/home/developer/.codex",
+  "context": null,
+  "commands": [
+    {
+      "name": "compact",
+      "description": "压缩上下文，腾出模型上下文窗口"
+    }
+  ],
+  "resume": "native-thread-1",
+  "permission": {
+    "selected": "workspace-ask",
+    "options": [
+      "read-only",
+      "workspace-ask",
+      "workspace-auto",
+      "full-access"
+    ],
+    "scope": "new-session"
+  },
+  "messages": [
+    {
+      "id": "req-long-55",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 55 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-55",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 55 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-56",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 56 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-56",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 56 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-57",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 57 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-57",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 57 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-58",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 58 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-58",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 58 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-59",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 59 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-59",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 59 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-60",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 60 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-60",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 60 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-61",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 61 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-61",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 61 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-62",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 62 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-62",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 62 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-63",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 63 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-63",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 63 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-64",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 64 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-64",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 64 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-65",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 65 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-65",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 65 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-66",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 66 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-66",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 66 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-67",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 67 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-67",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 67 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-68",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 68 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-68",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 68 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-69",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 69 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-69",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 69 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-70",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 70 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-70",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 70 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-71",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 71 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-71",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 71 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-72",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 72 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-72",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 72 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-73",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 73 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-73",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 73 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-74",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 74 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-74",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 74 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-75",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 75 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-75",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 75 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-76",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 76 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-76",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 76 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-77",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 77 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-77",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 77 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-78",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 78 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-78",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 78 个回复"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "req-long-79",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 79 个请求"
+        }
+      ],
+      "created_at": ""
+    },
+    {
+      "id": "codex:long-79",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "第 79 个回复"
+        }
+      ],
+      "created_at": ""
+    }
+  ],
+  "history": {
+    "epoch": "00000000000000000000000000001004",
+    "start": 110,
+    "total": 160,
+    "end": 160
+  },
+  "subagents": []
+}
