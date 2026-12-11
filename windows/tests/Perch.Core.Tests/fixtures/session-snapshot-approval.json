@@ -47,5 +47,7 @@
     ],
     "scope": "new-session"
   },
+  "queue": [],
+  "queuePaused": false,
   "subagents": []
 }

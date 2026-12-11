@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 17
+SERVICE_VERSION = 18
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -2242,6 +2242,7 @@ class Session:
             state['context'] = None
             if not state.get('codexHome'): state['codexHome'] = codex_home(legacy=True)
         self.state = state; self.process = None; self.write_lock = threading.Lock(); self.last_save = 0; self.deleted = False
+        self.drain_thread = None
         self.path = ROOT / 'sessions' / (state['id'] + '.json')
         self.ready = threading.Event(); self.chunks = None; self.command_id = None
         self.sdk_block_index = None
@@ -2330,6 +2331,7 @@ class Session:
         self.refresh_stall()
         return {k:self.state[k] for k in ('id','provider','title','cwd','busy','archived','updated','revision','completed','model','error')} | {
             'pending':len(self.state['interactions']), 'cancelled':self.state.get('cancelled',False),
+            'queued':len(self.queue_entries()), 'queuePaused':bool(self.state.get('queuePaused')),
             'thinking':self.state.get('thinking'), 'context':self.state.get('context'),
             'permission':permission_capability(self.state),
             'turnId':self.state.get('turnId'), 'turnState':self.state.get('turnState'),
@@ -2383,13 +2385,29 @@ class Session:
             receipt=receipts[request_id]
             if receipt['digest']!=digest: raise ValueError('requestId 已用于另一条消息')
             return copy.deepcopy(receipt)
+        if s['busy'] and body.get('queue'):
+            # A turn is running. `queue` asks for the message to wait in this session's
+            # own persisted queue instead of being refused, so it is delivered in order
+            # when the turn settles — even if the client that queued it has exited.
+            if s['archived']: raise ValueError('会话已归档')
+            if not text.strip() and not attachments: raise ValueError('消息不能为空')
+            return self.enqueue(request_id,text,digest,self.store_attachments(request_id,attachments) if attachments else [])
         if s['busy'] or s['archived']: raise ValueError('会话正在运行或已归档')
         if not text.strip() and not attachments: raise ValueError('消息不能为空')
+        return self.start_turn(request_id,text,digest,self.store_attachments(request_id,attachments) if attachments else [])
+
+    def start_turn(self, request_id, text, digest, stored):
+        """Hand one message to the runtime. A direct prompt and a queued message share
+        this path, so a queued message is delivered exactly like a sent one."""
+        s=self.state
         if s['provider']=='codex': self.codex_adapter.ensure(True)
         elif not self.process or self.process.poll() is not None: self.launch()
-        stored=self.store_attachments(request_id,attachments) if attachments else []
-        receipt={'id':request_id,'digest':digest,'text':text,'status':'submitting'}
-        receipts[request_id]=receipt
+        receipts=s.setdefault('requests',{})
+        receipt=receipts.get(request_id)
+        if not isinstance(receipt,dict):
+            receipt={'id':request_id,'digest':digest,'text':text}
+            receipts[request_id]=receipt
+        receipt['status']='submitting'
         s.update(busy=True,error=None,cancelled=False,stopRequested=False,stopAcknowledged=False,
                  updated=time.time(),turnId=request_id,turnState='submitting')
         content=text
@@ -2447,6 +2465,138 @@ class Session:
             s['busy']=False; s['error']=str(e); self.finish('unknown')
         self.touch(True)
         return copy.deepcopy(receipt)
+
+    # --- Next-turn queue -------------------------------------------------------
+    # A message sent while a turn runs waits here, in the session's own persisted
+    # state, and is handed to the runtime in order when the turn settles. The queue
+    # belongs to the bridge, not to a client: it survives the client that queued it,
+    # and every client reading this session sees the same entries.
+    #
+    # A stop parks the queue: the text is preserved, nothing is sent, and nothing
+    # resumes on its own — the reader resumes it explicitly. A queued message that
+    # cannot start parks the queue too, so a failure is never retried in a loop.
+
+    def queue_entries(self):
+        entries = self.state.get('queue')
+        return entries if isinstance(entries, list) else []
+
+    def queue_view(self):
+        """What a client reads: the waiting messages, never their stored file paths."""
+        return [{'id': e.get('id'), 'text': e.get('text'), 'queuedAt': e.get('queuedAt'),
+                 'state': e.get('state', 'queued')} for e in self.queue_entries()
+                if isinstance(e, dict)]
+
+    def enqueue(self, request_id, text, digest, stored):
+        s = self.state
+        entries = s.setdefault('queue', [])
+        if not isinstance(entries, list): s['queue'] = entries = []
+        entries.append({'id': request_id, 'digest': digest, 'text': text, 'attachments': stored,
+                        'queuedAt': time.time(), 'state': 'queued'})
+        receipt = {'id': request_id, 'digest': digest, 'text': text, 'status': 'queued', 'mode': 'queue'}
+        s.setdefault('requests', {})[request_id] = receipt
+        self.touch(True)
+        self.ensure_drain()
+        return copy.deepcopy(receipt)
+
+    def pause_queue(self, reason=None):
+        """Park everything waiting. Text is preserved; nothing is sent until an
+        explicit resume, so a stop is never followed by a turn nobody asked for."""
+        s = self.state
+        changed = not s.get('queuePaused')
+        s['queuePaused'] = True
+        for entry in self.queue_entries():
+            if not isinstance(entry, dict) or entry.get('state') != 'queued': continue
+            entry['state'] = 'parked'
+            receipt = (s.get('requests') or {}).get(entry.get('id'))
+            if isinstance(receipt, dict) and receipt.get('status') == 'queued':
+                receipt['status'] = 'parked'
+                if reason: receipt['error'] = reason
+            changed = True
+        if changed: self.touch(True)
+
+    def resume_queue(self):
+        """Lift the pause and let the parked messages go out in order."""
+        s = self.state
+        changed = bool(s.get('queuePaused'))
+        s['queuePaused'] = False
+        for entry in self.queue_entries():
+            if not isinstance(entry, dict) or entry.get('state') != 'parked': continue
+            entry['state'] = 'queued'
+            receipt = (s.get('requests') or {}).get(entry.get('id'))
+            if isinstance(receipt, dict) and receipt.get('status') == 'parked':
+                receipt['status'] = 'queued'; receipt.pop('error', None)
+            changed = True
+        if changed: self.touch(True)
+        self.ensure_drain()
+
+    def cancel_queued(self, request_id):
+        """Drop one waiting message. Only a message that has not been handed to a
+        runtime can be dropped: what is already running is not a queue entry."""
+        s = self.state
+        entries = self.queue_entries()
+        remaining = [e for e in entries if isinstance(e, dict) and e.get('id') != request_id]
+        if len(remaining) == len(entries): raise ValueError('该消息不在排队中')
+        s['queue'] = remaining
+        receipt = (s.get('requests') or {}).get(request_id)
+        if isinstance(receipt, dict) and receipt.get('status') in ('queued', 'parked'):
+            receipt['status'] = 'cancelled'
+        self.touch(True)
+
+    def queue_action(self, body):
+        action = body.get('action')
+        if action == 'resume': self.resume_queue()
+        elif action == 'cancel': self.cancel_queued(body.get('requestId'))
+        elif action == 'pause': self.pause_queue(body.get('reason'))
+        else: raise ValueError('未知队列操作')
+
+    def drain_queue(self):
+        """Hand the oldest waiting message to the runtime. Returns True when one was
+        sent, False when the queue must stop draining — nothing left, parked, a turn
+        still running, or a message that could not start."""
+        s = self.state
+        entries = self.queue_entries()
+        if self.deleted or s.get('queuePaused') or not entries: return False
+        if s['busy'] or s['archived'] or s.get('stopRequested'): return False
+        entry = entries[0]
+        if not isinstance(entry, dict) or entry.get('state') != 'queued': return False
+        s['queue'] = entries[1:]
+        receipt = (s.setdefault('requests', {})).get(entry.get('id'))
+        if not isinstance(receipt, dict):
+            receipt = {'id': entry.get('id'), 'digest': entry.get('digest'), 'text': entry.get('text')}
+            s['requests'][entry.get('id')] = receipt
+        receipt['status'] = 'submitting'; receipt['mode'] = 'queue'
+        # The entry has left the queue before it reaches a runtime, and that is on
+        # disk: a bridge that dies mid-send must not replay the message later.
+        self.persist()
+        try:
+            self.start_turn(entry['id'], entry['text'], entry['digest'], entry.get('attachments') or [])
+            started = bool(s['busy'])
+        except Exception as e:
+            s['busy'] = False; s['error'] = str(e); started = False
+        if started: return True
+        # It never reached a runtime, so it is still waiting rather than lost: park it
+        # at the front and stop draining, so a failure is never retried in a loop.
+        entry['state'] = 'parked'
+        s['queue'] = [entry] + list(self.queue_entries())
+        receipt['status'] = 'parked'; receipt['error'] = s.get('error')
+        self.pause_queue('排队消息未能发送：' + (s.get('error') or '未知错误'))
+        return False
+
+    def ensure_drain(self):
+        if getattr(self, 'drain_thread', None) is not None and self.drain_thread.is_alive(): return
+        self.drain_thread = threading.Thread(target=self.drain_loop, daemon=True)
+        self.drain_thread.start()
+
+    def drain_loop(self):
+        while True:
+            with LOCK:
+                # A message that went out leaves the session busy; the next pass waits
+                # for the turn to settle rather than spinning on it.
+                if self.drain_queue(): continue
+                if self.deleted or self.state.get('queuePaused') or not self.queue_entries(): break
+            with WATCH: WATCH.wait(0.25)
+        self.drain_thread = None
+
     def launch(self):
         s = self.state
         if s['provider']=='codex': self.codex_adapter.ensure(True); return
@@ -2887,6 +3037,7 @@ class Session:
             if revision == str(self.state['revision']): return {'unchanged':True}
             s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','subagentRoster')})
             s['permission']=permission_capability(self.state)
+            s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
             if s.get('partial'): s['messages'].append(normalize(s.pop('partial'),'live'))
             s['subagents']=self.subagents.live()
             return s
@@ -2914,6 +3065,7 @@ class Session:
         # history is neither deep-copied nor serialized for every stream tick.
         s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','messages','partial','subagentRoster')})
         s['permission']=permission_capability(self.state)
+        s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
         if delta:
             indices = sorted(i for i, version in self.message_versions.items() if first <= i < count and version > since)
             if partial: indices.append(count)
@@ -2943,6 +3095,10 @@ def load():
             s['commandResult'].update(status='unknown',error='服务曾中断，命令结果未知')
         restored.subagents.recover()
         restored.persist()
+        # Messages that were still waiting never reached a runtime, so they stay
+        # queued and go out in order now. Anything that had already been handed over
+        # was popped from the queue and is marked unknown above — never replayed.
+        if restored.queue_entries(): restored.ensure_drain()
     # Transcript folders of sessions that no longer exist are orphans.
     folder=ROOT/'subagents'
     if folder.is_dir():
@@ -3074,6 +3230,8 @@ class Handler(BaseHTTPRequestHandler):
                             result=s.prompt(body)
                         elif action=='steer':
                             result=s.steer(body)
+                        elif action=='queue':
+                            s.queue_action(body)
                         elif action=='model':
                             if s.state['provider'] not in ('omp','qoder','qoderintl','dsh','codex','kimi','agy'): raise ValueError('当前 Agent 不支持切换模型')
                             if s.state['busy']: raise ValueError('请先停止或完成当前任务')
@@ -3193,6 +3351,10 @@ class Handler(BaseHTTPRequestHandler):
                                 else:
                                     s.send({'type':'abort','turnId':body['turnId']})
                                 s.state['stopRequested']=True; s.touch(True)
+                                # A stop parks whatever was waiting for the next turn:
+                                # the text is kept, nothing is sent, and nothing resumes
+                                # on its own.
+                                if s.queue_entries(): s.pause_queue('已停止，排队消息未发送')
                         elif action=='answer':
                             if 'planRevision' in body:
                                 s.answer_plan(body)
