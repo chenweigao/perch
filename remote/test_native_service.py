@@ -130,8 +130,9 @@ class ClaudeWorkerTests(unittest.TestCase):
         node = shutil.which('node')
         if not node: self.skipTest('node is not installed')
         worker = pathlib.Path(__file__).with_name('claude-worker.mjs')
+        commands = prompt if isinstance(prompt, list) else ([prompt] if prompt else [])
         result = subprocess.run([node, str(worker), json.dumps({'sdk':str(sdk), **config})],
-                                input=(json.dumps(prompt) + '\n') if prompt else None,
+                                input=''.join(json.dumps(item) + '\n' for item in commands) or None,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
@@ -175,6 +176,26 @@ export function query({prompt, options}) {
             default_capture = next(item for item in default_lines if item.get('type') == 'capture')
             self.assertNotIn('model', default_capture['options'])
             self.assertNotIn('effort', default_capture['options'])
+
+    def test_switch_applies_to_the_next_turn_and_clearing_restores_the_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = pathlib.Path(directory); sdk = directory/'fake-sdk.mjs'
+            sdk.write_text("""export function query({options}) {
+  return {async interrupt() {}, async *[Symbol.asyncIterator]() {yield {type:'capture', options};}};
+}
+""")
+            lines = self.run_worker(sdk, {'cwd':str(directory),'binary':'/fixture/claude','model':'opus','thinking':'high'},
+                                    [{'type':'set_model','model':'sonnet'},{'type':'set_thinking','level':'max'},
+                                     {'type':'prompt','id':'turn-1','message':'work'}])
+            capture = next(item for item in lines if item.get('type') == 'capture')
+            self.assertEqual(capture['options']['model'], 'sonnet')
+            self.assertEqual(capture['options']['effort'], 'max')
+            cleared = self.run_worker(sdk, {'cwd':str(directory),'binary':'/fixture/claude','model':'opus','thinking':'high'},
+                                      [{'type':'set_model','model':''},{'type':'set_thinking','level':''},
+                                       {'type':'prompt','id':'turn-2','message':'default'}])
+            cleared_capture = next(item for item in cleared if item.get('type') == 'capture')
+            self.assertNotIn('model', cleared_capture['options'])
+            self.assertNotIn('effort', cleared_capture['options'])
 
 class ClaudeCatalogTests(unittest.TestCase):
     def fixture_root(self, directory):
@@ -3841,6 +3862,84 @@ class CommandPassthroughTests(unittest.TestCase):
         # Nothing was started: the command rides the prompt the client sends.
         self.assertIsNone(s.state.get('commandResult'))
         self.assertIsNone(s.command_id)
+
+
+class ClaudeModelSwitchTests(unittest.TestCase):
+    """A Claude session switches model and effort for its next turn, never mid-turn."""
+    CATALOG=[{'id':'opus','provider':'claude','name':'Opus','thinking':['high','max','low']},
+             {'id':'sonnet','provider':'claude','name':'Sonnet','thinking':['low']}]
+    def setUp(self):
+        broker.TOKEN='test-token'; broker.SESSIONS.clear()
+    def tearDown(self):
+        broker.SESSIONS.clear()
+    def request(self,path,body=None):
+        handler=object.__new__(broker.Handler); raw=json.dumps(body or {}).encode()
+        handler.path=path; handler.headers={'Authorization':'Bearer test-token','Content-Length':str(len(raw))}
+        handler.rfile=io.BytesIO(raw); result=[]
+        handler.respond=lambda code,payload:result.append((code,payload))
+        handler.handle_request(body is not None)
+        return result[0]
+    def claude_session(self, model='opus', thinking='high', busy=False):
+        s=broker.Session({'id':'claude-switch','provider':'claude','cwd':folder.name,'title':'Claude',
+                          'model':model,'thinking':thinking,'permissionMode':'default','busy':busy,
+                          'archived':False,'updated':0,'revision':0,'completed':0,
+                          'messages':[],'interactions':[],'error':None})
+        s.sent=[]
+        s.send=lambda value: s.sent.append(value)
+        s.process=type('Process',(),{'poll':lambda self:None})()
+        broker.SESSIONS['claude-switch']=s
+        return s
+    def test_model_switch_validates_and_tells_the_worker(self):
+        s=self.claude_session()
+        with patch.object(broker,'claude_catalog',return_value=self.CATALOG):
+            code,_=self.request('/sessions/claude-switch/model',{'provider':'claude','model':'sonnet'})
+        self.assertEqual(code,200)
+        self.assertEqual(s.state['model'],'sonnet')
+        # Sonnet declares only 'low', so the carried effort is dropped rather than sent.
+        self.assertIsNone(s.state['thinking'])
+        self.assertEqual(s.sent,[{'type':'set_model','model':'sonnet'}])
+    def test_model_switch_keeps_an_effort_the_new_model_still_takes(self):
+        s=self.claude_session(model='sonnet',thinking='low')
+        with patch.object(broker,'claude_catalog',return_value=self.CATALOG):
+            code,_=self.request('/sessions/claude-switch/model',{'provider':'claude','model':'opus'})
+        self.assertEqual(code,200)
+        self.assertEqual((s.state['model'],s.state['thinking']),('opus','low'))
+    def test_unknown_model_and_foreign_provider_are_refused(self):
+        s=self.claude_session()
+        with patch.object(broker,'claude_catalog',return_value=self.CATALOG):
+            self.assertEqual(self.request('/sessions/claude-switch/model',{'provider':'claude','model':'gpt'})[0],400)
+            self.assertEqual(self.request('/sessions/claude-switch/model',{'provider':'openai','model':'opus'})[0],400)
+        # A refused switch leaves the session exactly as it was.
+        self.assertEqual((s.state['model'],s.state['thinking']),('opus','high'))
+        self.assertEqual(s.sent,[])
+    def test_clearing_the_model_returns_to_the_runtime_default(self):
+        s=self.claude_session()
+        code,_=self.request('/sessions/claude-switch/model',{'provider':'claude','model':''})
+        self.assertEqual(code,200)
+        self.assertEqual((s.state['model'],s.state['thinking']),('',None))
+        self.assertEqual(s.sent,[{'type':'set_model','model':''}])
+    def test_effort_switch_validates_against_the_catalog(self):
+        s=self.claude_session()
+        with patch.object(broker,'claude_catalog',return_value=self.CATALOG):
+            code,_=self.request('/sessions/claude-switch/thinking',{'level':'max'})
+            self.assertEqual(code,200)
+            self.assertEqual(s.state['thinking'],'max')
+            self.assertEqual(s.sent,[{'type':'set_thinking','level':'max'}])
+            # A level no model declares, a level this model does not take, and a
+            # default model that takes no effort at all.
+            self.assertEqual(self.request('/sessions/claude-switch/thinking',{'level':'ultra'})[0],400)
+            s.state['model']='sonnet'
+            self.assertEqual(self.request('/sessions/claude-switch/thinking',{'level':'max'})[0],400)
+            s.state['model']=''
+            self.assertEqual(self.request('/sessions/claude-switch/thinking',{'level':'low'})[0],400)
+        self.assertEqual(s.state['thinking'],'max')
+    def test_switch_waits_for_an_idle_session(self):
+        s=self.claude_session(busy=True)
+        with patch.object(broker,'claude_catalog',return_value=self.CATALOG):
+            self.assertEqual(self.request('/sessions/claude-switch/model',{'provider':'claude','model':'sonnet'})[0],400)
+            self.assertEqual(self.request('/sessions/claude-switch/thinking',{'level':'max'})[0],400)
+        self.assertEqual((s.state['model'],s.state['thinking']),('opus','high'))
+        self.assertEqual(s.sent,[])
 
 
 if __name__=='__main__': unittest.main()

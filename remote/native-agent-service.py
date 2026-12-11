@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 19
+SERVICE_VERSION = 20
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -3180,8 +3180,12 @@ class Handler(BaseHTTPRequestHandler):
                     if target_provider in QODER_SDK:
                         qoder_agent=target_provider
                         qoder_has_model=bool(qoder_requested_model(target.state))
+                    # Claude validates a switch against the SDK's own catalog; a default
+                    # model takes no effort, so only a session that names one needs it.
+                    needs_claude_catalog=target_provider=='claude' and bool(body.get('model') or (path[3]=='thinking' and target.state.get('model')))
                 if needs_codex_catalog: codex_models=codex_catalog(selected_home)
                 if qoder_agent and (body.get('model') or (path[3]=='thinking' and qoder_has_model)): qoder_models=qoder_catalog(qoder_agent)
+                if needs_claude_catalog: claude_models=claude_catalog()
             elif not post and len(path)==5 and path[1]=='sessions' and path[3]=='subagents':
                 # A Codex child's own history is read from the runtime outside the lock.
                 with LOCK:
@@ -3255,7 +3259,7 @@ class Handler(BaseHTTPRequestHandler):
                         elif action=='queue':
                             s.queue_action(body)
                         elif action=='model':
-                            if s.state['provider'] not in ('omp','qoder','qoderintl','dsh','codex','kimi','agy'): raise ValueError('当前 Agent 不支持切换模型')
+                            if s.state['provider'] not in ('omp','qoder','qoderintl','dsh','codex','kimi','agy','claude'): raise ValueError('当前 Agent 不支持切换模型')
                             if s.state['busy']: raise ValueError('请先停止或完成当前任务')
                             provider,model=body.get('provider',''),body.get('model','')
                             if s.state['provider'] in QODER_SDK:
@@ -3263,6 +3267,21 @@ class Handler(BaseHTTPRequestHandler):
                                 current=s.state.get('thinking')
                                 if entry is not None and current in entry.get('thinking',[]): selected=current
                                 apply_qoder_selection(s.state,entry,selected); s.touch(True)
+                            elif s.state['provider']=='claude':
+                                # Claude starts a fresh SDK query per turn and passes the
+                                # model as an option, so the worker keeps the new value and
+                                # the next turn runs on it; the running turn is untouched.
+                                # An empty model means the runtime default, which takes no
+                                # effort, so this branch must precede the both-fields guard.
+                                entry,_=claude_selection(model,catalog=claude_models)
+                                if provider and provider!='claude': raise ValueError('Claude 不认识该模型，请刷新模型列表后重试')
+                                s.state['model']=model; s.state['provider_id']='claude'
+                                if not model: s.state['thinking']=None
+                                elif s.state.get('thinking') and (entry is None or s.state['thinking'] not in entry.get('thinking',[])):
+                                    s.state['thinking']=None
+                                if s.process and s.process.poll() is None:
+                                    s.send({'type':'set_model','model':model})
+                                s.touch(True)
                             elif not provider or not model: raise ValueError('请同时指定 provider 和模型')
                             elif s.state['provider']=='codex':
                                 if provider!='codex': raise ValueError('Codex 不认识该模型，请刷新模型列表后重试')
@@ -3305,13 +3324,22 @@ class Handler(BaseHTTPRequestHandler):
                             s.state['permissionMode']=mode; s.touch(True)
                             result={'ok':True,'permission':permission_capability(s.state)}
                         elif action=='thinking':
-                            if s.state['provider'] not in ('omp','qoder','qoderintl','dsh','codex','kimi','agy'): raise ValueError('当前 Agent 不支持设置思考强度')
+                            if s.state['provider'] not in ('omp','qoder','qoderintl','dsh','codex','kimi','agy','claude'): raise ValueError('当前 Agent 不支持设置思考强度')
                             level=body.get('level','')
                             if not level: raise ValueError('请指定思考强度')
                             if s.state['provider'] in QODER_SDK:
                                 if s.state['busy']: raise ValueError('请先停止或完成当前任务')
                                 qoder_selection(s.state['provider'],qoder_requested_model(s.state),level,qoder_models)
                                 s.state['thinking']=level; s.touch(True)
+                            elif s.state['provider']=='claude':
+                                # Effort rides the next turn's SDK query, like the model:
+                                # the catalog is the only source of the levels a model takes.
+                                if s.state['busy']: raise ValueError('请先停止或完成当前任务')
+                                claude_selection(s.state.get('model'),level,claude_models)
+                                s.state['thinking']=level
+                                if s.process and s.process.poll() is None:
+                                    s.send({'type':'set_thinking','level':level})
+                                s.touch(True)
                             elif s.state['provider']=='codex':
                                 if s.state['busy']: raise ValueError('请先停止或完成当前任务')
                                 codex_selection(s.state.get('model'),level,codex_models)

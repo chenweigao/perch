@@ -392,12 +392,12 @@ struct NativeModelControls: View {
     let snapshot: NativeAgentSnapshot
     let active: Bool
     private var session: NativeAgentSession? { connection.sessions.first { $0.id == snapshot.id } }
-    private var editable: Bool { [.kimi, .omp, .qoder, .qoderintl, .dsh, .codex, .agy].contains(snapshot.provider) }
+    private var editable: Bool { [.kimi, .omp, .qoder, .qoderintl, .dsh, .codex, .agy, .claude].contains(snapshot.provider) }
     private var currentModel: String {
         session?.qoderRequestedModel ?? snapshot.qoderRequestedModel ?? session?.model ?? snapshot.model
     }
     private var defaultModelAction: (() -> Void)? {
-        guard [.qoder, .qoderintl].contains(snapshot.provider) else { return nil }
+        guard [.qoder, .qoderintl, .claude].contains(snapshot.provider) else { return nil }
         return { connection.useDefaultModel(for: snapshot.id) }
     }
     private var disabledReason: String? {
