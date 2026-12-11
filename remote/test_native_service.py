@@ -644,13 +644,34 @@ class ProtocolTests(unittest.TestCase):
             {'name':'notes.txt','mediaType':'text/plain','data':base64.b64encode(b'notes').decode()}]})
         self.assertIn('[附件: notes.txt]',s.state['messages'][0]['content'][0]['text'])
         self.assertEqual(s.state['title'],'[附件: notes.txt]')
-    def test_attachments_rejected_for_other_providers(self):
-        for provider in ('qoder',):
-            s=self.session(provider)
-            s.process=type('Process',(),{'poll':lambda self:None})()
-            with self.assertRaises(ValueError):
-                s.prompt({'text':'hi','requestId':provider+'-attachment','attachments':[
-                    {'name':'a.png','mediaType':'image/png','data':base64.b64encode(b'x').decode()}]})
+    def test_attachments_rejected_for_an_agent_this_bridge_does_not_know(self):
+        # Every agent the bridge serves now takes attachments; the gate still has to
+        # refuse an agent it has no worker for.
+        s=self.session('not-an-agent')
+        s.process=type('Process',(),{'poll':lambda self:None})()
+        with self.assertRaises(ValueError):
+            s.prompt({'text':'hi','requestId':'unknown-attachment','attachments':[
+                {'name':'a.png','mediaType':'image/png','data':base64.b64encode(b'x').decode()}]})
+    def test_qoder_prompt_hands_the_worker_stored_attachment_paths(self):
+        for provider in ('qoder','qoderintl'):
+            with self.subTest(provider=provider):
+                s=self.session(provider); s.state['permissionMode']='default'
+                sent=[]; s.send=lambda value:sent.append(value)
+                s.process=type('Process',(),{'poll':lambda self:None})()
+                s.prompt({'text':'描述这张图','requestId':provider+'-attachment','attachments':[
+                    {'name':'shot.png','mediaType':'image/png','data':base64.b64encode(b'png-bytes').decode()},
+                    {'name':'notes.txt','mediaType':'text/plain','data':base64.b64encode(b'notes').decode()}]})
+                message=sent[-1]
+                self.assertEqual(message['type'],'prompt')
+                # The worker reads the file itself, so the bridge sends paths only and
+                # never the bytes.
+                self.assertEqual([(a['name'],a['mediaType']) for a in message['attachments']],
+                                 [('shot.png','image/png'),('notes.txt','text/plain')])
+                self.assertEqual(pathlib.Path(message['attachments'][0]['path']).read_bytes(),b'png-bytes')
+                self.assertNotIn('data',json.dumps(message))
+                history=json.dumps(s.state['messages'][0]['content'],ensure_ascii=False)
+                self.assertIn('[图片: shot.png]',history)
+                self.assertIn('[附件: notes.txt]',history)
     def omp_prompt(self, body):
         s=self.session('omp')
         sent=[]; s.send=lambda value:sent.append(value)

@@ -240,7 +240,7 @@ private struct NativeComposerView: View {
     @State private var palette = CommandPaletteState()
     @State private var recall = ComposerRecall()
     @State private var chooseFiles = false
-    private var supportsAttachments: Bool { [.kimi, .claude, .codex, .agy, .omp, .dsh].contains(s.provider) }
+    private var supportsAttachments: Bool { [.kimi, .claude, .codex, .agy, .omp, .dsh, .qoder, .qoderintl].contains(s.provider) }
     var body: some View {
         VStack(spacing: 8) {
             if let completion = palette.completion(for: connection.drafts[s.id] ?? "", in: s.commands?.runnable) {

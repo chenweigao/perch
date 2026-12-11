@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 23
+SERVICE_VERSION = 24
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -2390,7 +2390,7 @@ class Session:
             receipt['error']=self.state.get('error')
     def decode_attachments(self, value):
         if not value: return []
-        if self.state['provider'] not in ('claude','codex','kimi','agy','omp','dsh'): raise ValueError('当前 Agent 不支持发送附件')
+        if self.state['provider'] not in ('claude','codex','kimi','agy','omp','dsh','qoder','qoderintl'): raise ValueError('当前 Agent 不支持发送附件')
         if not isinstance(value, list) or len(value) > 5: raise ValueError('附件一次最多 5 个')
         result = []
         for item in value:
