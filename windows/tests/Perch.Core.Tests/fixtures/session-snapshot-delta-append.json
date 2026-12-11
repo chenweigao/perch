@@ -18,7 +18,8 @@
   "commands": [
     {
       "name": "compact",
-      "description": "压缩上下文，腾出模型上下文窗口"
+      "description": "压缩上下文，腾出模型上下文窗口",
+      "runnable": true
     }
   ],
   "resume": "native-thread-1",

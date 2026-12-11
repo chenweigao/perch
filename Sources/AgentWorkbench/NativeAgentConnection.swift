@@ -935,9 +935,10 @@ final class NativeAgentConnection {
             return
         }
         let text = expansion.text
-        // A draft that names one of this session's commands runs that command; Kimi ACP
-        // executes advertised slash commands and skills directly through session/prompt.
-        if let snapshot, snapshot.id == id, snapshot.provider != .kimi, let commands = snapshot.commands,
+        // A draft that names one of this session's commands runs that command; ACP
+        // sessions execute their advertised commands through session/prompt, so for
+        // them the draft stays an ordinary message.
+        if let snapshot, snapshot.id == id, !snapshot.provider.runsCommandsInPrompt, let commands = snapshot.commands,
            let invocation = SlashCommands.invocation(in: text, from: commands) {
             guard files.isEmpty else { actionError = L("Remove attachments before running a command."); return }
             run(invocation.command, arguments: invocation.arguments, for: id, draft: text)
