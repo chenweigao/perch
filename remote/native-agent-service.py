@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 21
+SERVICE_VERSION = 22
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -2386,7 +2386,7 @@ class Session:
             receipt['error']=self.state.get('error')
     def decode_attachments(self, value):
         if not value: return []
-        if self.state['provider'] not in ('claude','codex','kimi','agy'): raise ValueError('当前 Agent 不支持发送附件')
+        if self.state['provider'] not in ('claude','codex','kimi','agy','omp'): raise ValueError('当前 Agent 不支持发送附件')
         if not isinstance(value, list) or len(value) > 5: raise ValueError('附件一次最多 5 个')
         result = []
         for item in value:
@@ -2492,7 +2492,26 @@ class Session:
                         if s.get('thinking'): message['thinking']=s['thinking']
                         if s.get('qoderOuterProvider'): message['outerProvider']=s['qoderOuterProvider']
                         if s.get('qoderContextWindow'): message['contextWindow']=s['qoderContextWindow']
-                if stored: message['attachments']=stored
+                if s['provider']=='omp':
+                    # OMP carries images as base64 blocks on the prompt command and
+                    # knows no other attachment field; everything else is a path note
+                    # the agent can open. Commands the host writes are plain lines the
+                    # runtime reads whole — omp 18.13.1 accepted a 65MB command of five
+                    # 10MB images — so nothing here is truncated or dropped.
+                    images=[]; notes=[]
+                    for a in stored:
+                        if a['mediaType'].startswith('image/'):
+                            raw=pathlib.Path(a['path']).read_bytes()
+                            images.append({'type':'image','mimeType':a['mediaType'],'data':base64.b64encode(raw).decode('ascii')})
+                        else:
+                            notes.append(a)
+                    for a in notes:
+                        message['message']+='\n[Attached file %s is saved at %s; inspect it with the Read tool.]'%(a['name'],a['path'])
+                    if images: message['images']=images
+                    # The runtime echoes the command, and the echo is bound to this
+                    # request by its text, so the receipt records what was sent.
+                    receipt['text']=message['message']
+                elif stored: message['attachments']=stored
                 self.send(message)
                 receipt['status']='submitted'; s['turnState']='submitted'
         except Exception as e:
