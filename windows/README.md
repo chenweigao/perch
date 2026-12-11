@@ -251,8 +251,8 @@ dotnet test tests/Perch.App.Tests/Perch.App.Tests.csproj -c Release
 On a real Windows 10/11 x64 machine with a reachable Linux dev host that has a running
 bridge:
 
-`windows/scripts/acceptance.py` drives **nine** of the steps below in order, asks for a verdict
-per step, and writes a record to `windows/acceptance/<date>.md` from
+`windows/scripts/acceptance.py` drives the ten steps below in order, asks for a verdict per
+step, and writes a record to `windows/acceptance/<date>.md` from
 `windows/acceptance/RECORD-TEMPLATE.md`. It first runs two pre-flight checks: the client
 and bridge protocol constants must agree, and the WPF lifecycle tests must pass. A step
 that was not run is recorded as `unverified` and the run exits 3 — an unverified step is
@@ -260,11 +260,10 @@ never reported as a pass, and on a machine without Windows every manual step com
 `unverified`. Exit 0 means every step it drove passed, 1 means something failed, and 2 means
 the README no longer lists a step title the script drives.
 
-**Step 5 (page backwards) is not driven by the script.** History paging was added after the
-script was written, so the script still walks the nine original steps and numbers them in its
-own order — its “Send” is step 5 where the README's is step 6. Until the script learns the
-paging step, run it by hand and write the verdict into the record yourself: a record the
-script produced can otherwise read as a full pass without paging ever having been looked at.
+The script parses the numbered list above before it starts and carries the README's own step
+numbers into the record. A step the README lists that the script does not drive, a step the
+script drives that the README no longer lists, or a different order stops the run with exit 2
+rather than producing a record that quietly omits it.
 
 ```powershell
 python windows/scripts/acceptance.py --operator "your name"

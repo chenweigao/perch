@@ -160,6 +160,8 @@ def main():
             ("localization-tests", [python, "-m", "unittest", "discover", "-s", "Tests/Localization"], 60),
             # Keeps a killed check from ever being recorded as a pass.
             ("check-run-outcome", [python, "-m", "unittest", "discover", "-s", "Tests/CheckRunOutcome"], 60),
+            # The Windows acceptance script must drive every step the README lists.
+            ("windows-acceptance", [python, "-m", "unittest", "discover", "-s", "Tests/WindowsAcceptance"], 60),
             # Offline: compares the pins and the used surface with the verified manifest.
             ("provider-versions", [python, "scripts/check-provider-versions.py"], 60),
             ("provider-version-tests", [python, "-m", "unittest", "discover", "-s", "Tests/ProviderVersions"], 60),
