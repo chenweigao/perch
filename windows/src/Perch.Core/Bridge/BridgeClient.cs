@@ -104,6 +104,17 @@ public sealed class BridgeClient
         BridgeJson.Read<OkResult>(body);
     }
 
+    /// Answers one pending approval or question. The body is built by
+    /// Perch.Core.State.InteractionAnswer from the request this client holds, so this
+    /// route never carries a decision the client did not derive from that request.
+    public async Task AnswerAsync(string id, object body, CancellationToken cancellationToken = default)
+    {
+        var json = await _transport.SendAsync(
+            new BridgeRequest("POST", BridgeRoutes.Action(id, "answer"), body), cancellationToken)
+            .ConfigureAwait(false);
+        BridgeJson.Read<OkResult>(json);
+    }
+
     private async Task<RequestReceipt> PostReceiptAsync(string id, string action, object body, CancellationToken cancellationToken)
     {
         var json = await _transport.SendAsync(new BridgeRequest("POST", BridgeRoutes.Action(id, action), body), cancellationToken)

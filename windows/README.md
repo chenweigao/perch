@@ -9,10 +9,12 @@ herdrm. It talks to the same remote bridge as the macOS client —
 `remote/native-agent-service.py` (bridge protocol **v10**) — over an SSH loopback forward.
 
 > **Scope of this MVP.** Connect to an already-running bridge, list sessions, open a
-> session, load and incrementally stream its messages, send a message, and cancel the
-> current turn. It supports the existing `codex` sessions the bridge already serves. It
-> does **not** install or start the remote service, create sessions, or answer approval
-> prompts — pending approvals are **displayed as status only** and never auto-approved.
+> session, load and incrementally stream its messages, send a message, answer a pending
+> approval or question, and cancel the current turn. It supports the existing `codex`
+> sessions the bridge already serves. It does **not** install or start the remote service
+> or create sessions. A pending approval is answered **only** by an explicit click:
+> polling never answers, an offline client refuses instead of queueing, and nothing is
+> ever auto-approved or auto-denied.
 
 ---
 
@@ -77,6 +79,7 @@ windows/
     State/Transcript.cs            #   index-based delta merge (no duplicate appends)
     State/SessionController.cs     #   connection + selection generation guards
     State/MessageProjection.cs     #   wire parts -> display blocks
+    State/InteractionAnswer.cs     #   request shape -> the one body its decision allows
     State/Outbox.cs                #   send-state tracking
     Secrets/BridgeToken.cs         #   in-memory token, secure input + file providers
     ConnectionCoordinator.cs       #   handshake -> health gate -> poll loop
@@ -110,6 +113,7 @@ shapes are the ones in `windows/tests/.../fixtures/`, generated from that file.
 | Send (busy) | `POST /sessions/{id}/steer` `{requestId,text}` | Codex running guidance; only when the snapshot says the turn is live. |
 | Reconcile a send | `GET /sessions/{id}/requests/{requestId}` | Pending outbox entries poll their receipt; terminal failures are surfaced and unknown outcomes are never inferred as delivered. |
 | Cancel turn | `POST /sessions/{id}/abort` `{turnId}` | `turnId` must match the live turn or the bridge answers “轮次已变化”. **Distinct from disconnect.** |
+| Answer a pending request | `POST /sessions/{id}/answer` | Body is derived from the request's own shape (`allow` / `value` / `cancelled` / `answers` / `planRevision`+`decision`); a decision that does not belong to that shape is refused before anything is sent. |
 
 That is the whole surface the MVP uses. The bridge also serves `/models`, `/setup` and
 older-page reads (`?before=`); this client deliberately does not call them, so it carries
@@ -127,8 +131,14 @@ polls replace the streaming reply in place instead of re-appending it. The
 replaced, a tick was missed, or the window moved, instead of corrupting the transcript.
 
 **Approvals.** `snapshot.interactions[]` carries pending approvals/questions (e.g.
-`name: "shell"`, `input.command`). The MVP renders them as a read-only banner. It never
-calls `POST /sessions/{id}/answer`, so nothing is auto-approved or auto-denied.
+`name: "shell"`, `input.command`). `State/InteractionAnswer.cs` derives from each
+request's own shape which decisions it accepts — allow/deny for a tool approval, one of
+the offered options (or cancel) for an ACP permission, every question answered for
+`AskUserQuestion`, free text for an OMP input, and approve / request-changes / defer /
+resume for a Claude plan review. The row keeps what the reader typed across polls, a
+second answer for the same request while one is in flight is refused, an offline client
+refuses rather than queueing, and a refusal from the bridge is shown rather than retried.
+Nothing is ever approved or denied without a click.
 
 ---
 
@@ -234,8 +244,11 @@ python windows/scripts/acceptance.py --operator "your name"
 6. **Cancel vs disconnect.** With a turn running, click **取消回合** — the turn stops but
    the connection stays. Then click **断开** — the local `ssh.exe` exits, the UI goes
    offline, but the remote bridge/agent is untouched (verify on the host).
-7. **Approval.** Trigger a command that needs approval. The banner must show it as pending;
-   Perch must **not** approve or deny it.
+7. **Approval.** Trigger a command that needs approval. The card must show the request and
+   its own decisions; nothing may happen until you click. Click **拒绝** — the agent must
+   be denied, and clicking again must show the bridge's refusal rather than a second
+   answer. Reconnect while a request is pending: it must still be pending afterwards, never
+   answered on its own.
 8. **Failure paths.** Kill the SSH connection (drop VPN): the UI reports a fault and offers
    reconnect without crashing or leaking the token.
 9. **Token file ACL.** Point at a token file readable by `Users`: it must be refused. Point
@@ -245,7 +258,6 @@ python windows/scripts/acceptance.py --operator "your name"
 
 ## Known gaps / limitations
 
-- **No answer flow for approvals** (by design for this MVP) — view-only.
 - **No session creation, model switch, archive, delete, subagents, or attachments** — the
   bridge supports them, this MVP intentionally does not surface them.
 - **Only the latest history page is loaded.** The bridge supports older-page reads

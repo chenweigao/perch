@@ -61,13 +61,17 @@ public sealed record ConnectionConfig(
 ///     cannot overwrite the newly selected one;
 ///   * transcript merges by index, so repeated polls never re-append the growing reply;
 ///   * cancel (abort the live turn) and disconnect (release only this client) are
-///     separate operations with separate effects.
+///     separate operations with separate effects;
+///   * a pending approval or question is answered only by an explicit decision the
+///     reader made — polling reads it, an offline client refuses, and nothing is ever
+///     approved or denied on its own.
 public sealed class SessionController
 {
     private readonly BridgeClient _client;
     private readonly ISessionObserver _observer;
     private readonly Outbox _outbox = new();
     private readonly object _stateGate = new();
+    private readonly HashSet<string> _answering = new(StringComparer.Ordinal);
 
     private long _connectionGeneration;
     private long _selectionGeneration;
@@ -86,8 +90,8 @@ public sealed class SessionController
     public BridgeSnapshot? Snapshot { get; private set; }
     public Outbox Outbox => _outbox;
 
-    /// Pending approvals/questions of the selected session. The MVP displays these and
-    /// never answers them; answering stays with the terminal until a later release.
+    /// Pending approvals/questions of the selected session. Polling only reads them; a
+    /// request is answered only by AnswerAsync, and only with the reader's own decision.
     public IReadOnlyList<BridgeInteraction> PendingInteractions =>
         Snapshot?.InteractionsOrEmpty ?? Array.Empty<BridgeInteraction>();
 
@@ -319,6 +323,49 @@ public sealed class SessionController
                 _observer.OnError(entry.Error!);
         }
         _observer.OnOutboxChanged();
+    }
+
+    /// Answers one pending request of the selected session with the reader's own
+    /// decision. Nothing here answers on its own: an offline client refuses instead of
+    /// queueing, one request cannot be answered twice at once, a decision that does not
+    /// belong to the request's shape never reaches the wire, and a refusal from the
+    /// bridge is surfaced rather than retried.
+    public async Task AnswerAsync(InteractionReply reply, CancellationToken cancellationToken)
+    {
+        if (!IsOnline) throw new PerchException("尚未连接到桥接服务；未自动应答，请连接后手动处理。");
+        var id = SelectedId ?? throw new PerchException("请先选择一个会话。");
+        BridgeInteraction interaction;
+        lock (_stateGate)
+        {
+            interaction = PendingInteractions.FirstOrDefault(
+                               x => string.Equals(x.Id, reply.InteractionId, StringComparison.Ordinal))
+                           ?? throw new PerchException("该请求已不在会话中，请同步会话后重试。");
+            if (!_answering.Add(reply.InteractionId))
+                throw new PerchException("正在提交该答复，请稍候。");
+        }
+
+        try
+        {
+            // Built here, from the interaction this client holds: the transport only ever
+            // carries a body derived from the request the reader is looking at.
+            await _client.AnswerAsync(id, InteractionAnswer.Body(interaction, reply), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (BridgeException ex)
+        {
+            // A request the bridge no longer holds (already answered, expired or
+            // replaced) comes back without a message of its own, so that case is named
+            // here instead of showing a bare status code.
+            var message = ex.Message.StartsWith("HTTP ", StringComparison.Ordinal)
+                ? "桥接拒绝了该答复：它可能已被应答或已失效，请同步会话后重试。"
+                : ex.Message;
+            _observer.OnError(message);
+            throw new BridgeException(message, ex) { StatusCode = ex.StatusCode };
+        }
+        finally
+        {
+            lock (_stateGate) _answering.Remove(reply.InteractionId);
+        }
     }
 
     /// Cancels the current turn only. Distinct from disconnect: the bridge and the

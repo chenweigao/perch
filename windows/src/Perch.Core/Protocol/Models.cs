@@ -83,8 +83,10 @@ public sealed record BridgeMessage(
     [property: JsonPropertyName("created_at")] string? CreatedAt,
     [property: JsonPropertyName("metadata")] JsonNode? Metadata);
 
-/// A pending approval or question. The Windows MVP displays these and never answers
-/// them, so the payload stays untyped rather than modelling every runtime's shape.
+/// A pending approval or question. The payload stays untyped rather than modelling every
+/// runtime's shape: `Type`, `Name`, `Method` and `PlanReview` select which decision the
+/// bridge's `/answer` route expects, and Perch.Core.State.InteractionAnswer derives that
+/// from the request itself — never from the button the reader pressed.
 public sealed record BridgeInteraction(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("name")] string? Name,
@@ -93,7 +95,9 @@ public sealed record BridgeInteraction(
     [property: JsonPropertyName("message")] string? Message,
     [property: JsonPropertyName("input")] JsonNode? Input,
     [property: JsonPropertyName("options")] JsonNode? Options,
-    [property: JsonPropertyName("subagent")] JsonNode? Subagent);
+    [property: JsonPropertyName("subagent")] JsonNode? Subagent,
+    [property: JsonPropertyName("type")] string? Type,
+    [property: JsonPropertyName("planReview")] JsonNode? PlanReview);
 
 public sealed record BridgeSnapshot(
     [property: JsonPropertyName("id")] string Id,

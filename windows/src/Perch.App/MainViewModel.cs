@@ -279,6 +279,34 @@ public sealed class MainViewModel : Observable, ISessionObserver
         }
     }
 
+    /// Submits one decision the reader made about one pending request. Nothing is
+    /// answered on its own, and an offline client refuses rather than queueing: a
+    /// decision the bridge no longer accepts is shown, never retried.
+    public async Task AnswerAsync(InteractionReply reply, InteractionRow row)
+    {
+        var controller = _controller;
+        if (controller is null)
+        {
+            ErrorText = "尚未连接到桥接服务；未自动应答，请连接后手动处理。";
+            return;
+        }
+        if (row.IsSubmitting) return;
+        row.IsSubmitting = true;
+        try
+        {
+            await controller.AnswerAsync(reply, CancellationToken.None);
+            StatusText = "已提交答复：" + row.Title;
+        }
+        catch (PerchException ex)
+        {
+            ErrorText = ex.Message;
+        }
+        finally
+        {
+            row.IsSubmitting = false;
+        }
+    }
+
     /// Cancels the current turn only — distinct from disconnect, which never touches the
     /// remote agent.
     public async Task CancelTurnAsync()
@@ -390,9 +418,32 @@ public sealed class MainViewModel : Observable, ISessionObserver
                 Messages.Add(new MessageRow(block));
         }
 
-        Interactions.Clear();
-        foreach (var interaction in controller?.PendingInteractions ?? Array.Empty<BridgeInteraction>())
-            Interactions.Add(new InteractionRow(interaction));
+        var pending = controller?.PendingInteractions ?? Array.Empty<BridgeInteraction>();
+        var existing = new Dictionary<string, InteractionRow>(StringComparer.Ordinal);
+        foreach (var row in Interactions) existing.TryAdd(row.Id, row);
+        var next = new List<InteractionRow>(pending.Count);
+        foreach (var interaction in pending)
+        {
+            if (existing.TryGetValue(interaction.Id, out var row))
+            {
+                // The same request keeps its row, so what the reader typed (and the focus
+                // in it) survives a poll; only a request that left the snapshot goes away.
+                row.Update(interaction);
+                next.Add(row);
+            }
+            else
+            {
+                next.Add(new InteractionRow(interaction));
+            }
+        }
+
+        var unchanged = next.Count == Interactions.Count;
+        for (var i = 0; unchanged && i < next.Count; i++) unchanged = ReferenceEquals(next[i], Interactions[i]);
+        if (!unchanged)
+        {
+            Interactions.Clear();
+            foreach (var row in next) Interactions.Add(row);
+        }
         OnPropertyChanged(nameof(HasInteractions));
 
         IsBusy = controller?.Snapshot?.Busy == true ||

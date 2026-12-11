@@ -50,10 +50,105 @@
                     BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,4">
                 <StackPanel>
                     <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{StaticResource WarnBrush}"/>
+                    <TextBlock Text="{Binding Subagent}" Foreground="{StaticResource MutedBrush}" FontSize="11"
+                               Margin="0,2,0,0" TextWrapping="Wrap"
+                               Visibility="{Binding HasSubagent, Converter={StaticResource BoolToVisibility}}"/>
                     <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Margin="0,4,0,0"
                                FontFamily="Consolas, Cascadia Mono, Segoe UI"/>
+                    <TextBlock Text="{Binding PlanContent}" TextWrapping="Wrap" Margin="0,4,0,0"
+                               FontFamily="Consolas, Cascadia Mono, Segoe UI"
+                               Visibility="{Binding ShowPlanReview, Converter={StaticResource BoolToVisibility}}"/>
+
+                    <!-- Approval / confirm: allow or deny, nothing else. -->
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0"
+                                Visibility="{Binding ShowApproval, Converter={StaticResource BoolToVisibility}}">
+                        <Button Content="允许本次" Click="ApproveInteraction_Click" IsEnabled="{Binding CanSubmit}"
+                                Margin="0,0,8,0"/>
+                        <Button Content="拒绝" Click="RejectInteraction_Click" IsEnabled="{Binding CanSubmit}"/>
+                    </StackPanel>
+
+                    <!-- Select: one of the offered options, or cancel. -->
+                    <StackPanel Margin="0,8,0,0"
+                                Visibility="{Binding ShowSelect, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl ItemsSource="{Binding Options}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Content="{Binding Label}" Click="Option_Click" Margin="0,0,8,4"
+                                            IsEnabled="{Binding Owner.CanChoose}"/>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button Content="取消" Click="CancelInteraction_Click" HorizontalAlignment="Left"
+                                IsEnabled="{Binding CanSubmit}"/>
+                    </StackPanel>
+
+                    <!-- AskUserQuestion: every question must be answered. -->
+                    <StackPanel Margin="0,8,0,0"
+                                Visibility="{Binding ShowQuestion, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl ItemsSource="{Binding Questions}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="0,0,0,8">
+                                        <TextBlock Text="{Binding Header}" Foreground="{StaticResource MutedBrush}"
+                                                   FontSize="11" Visibility="{Binding HeaderVisibility}"/>
+                                        <TextBlock Text="{Binding Text}" TextWrapping="Wrap"/>
+                                        <ItemsControl ItemsSource="{Binding Options}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Content="{Binding Label}" Click="Option_Click"
+                                                            Margin="0,4,8,0" IsEnabled="{Binding Owner.CanChoose}"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBox Text="{Binding Answer, UpdateSourceTrigger=PropertyChanged}"
+                                                 Margin="0,4,0,0" IsEnabled="{Binding Owner.CanChoose}"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button Content="提交回答" Click="AnswerQuestions_Click" HorizontalAlignment="Left"
+                                IsEnabled="{Binding CanSubmit}"/>
+                    </StackPanel>
+
+                    <!-- Free text: answer with text, or cancel. -->
+                    <StackPanel Margin="0,8,0,0"
+                                Visibility="{Binding ShowFreeText, Converter={StaticResource BoolToVisibility}}">
+                        <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}" MinHeight="40"
+                                 TextWrapping="Wrap" AcceptsReturn="True" IsEnabled="{Binding CanChoose}"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                            <Button Content="提交回答" Click="SubmitText_Click" IsEnabled="{Binding CanSubmit}"
+                                    Margin="0,0,8,0"/>
+                            <Button Content="取消" Click="CancelInteraction_Click" IsEnabled="{Binding CanSubmit}"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- Plan review: approve, ask for changes, or defer. -->
+                    <StackPanel Margin="0,8,0,0"
+                                Visibility="{Binding ShowPlanReview, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel Visibility="{Binding ShowPlanActions, Converter={StaticResource BoolToVisibility}}">
+                            <TextBox Text="{Binding Feedback, UpdateSourceTrigger=PropertyChanged}" MinHeight="40"
+                                     TextWrapping="Wrap" AcceptsReturn="True" IsEnabled="{Binding CanChoose}"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                <Button Content="批准计划" Click="ApprovePlan_Click" IsEnabled="{Binding CanApprovePlan}"
+                                        Margin="0,0,8,0"/>
+                                <Button Content="要求修改" Click="RequestPlanChanges_Click"
+                                        IsEnabled="{Binding CanRequestPlanChanges}" Margin="0,0,8,0"/>
+                                <Button Content="稍后再说" Click="DeferPlan_Click" IsEnabled="{Binding CanDeferPlan}"/>
+                            </StackPanel>
+                        </StackPanel>
+                        <Button Content="继续审批" Click="ResumePlan_Click" HorizontalAlignment="Left"
+                                IsEnabled="{Binding CanResumePlan}"
+                                Visibility="{Binding ShowPlanResume, Converter={StaticResource BoolToVisibility}}"/>
+                    </StackPanel>
+
                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"
-                               Text="待审批：本客户端只显示状态，不自动批准。请在会话终端处理。"/>
+                               Text="只有你点击才会答复；断线时不会自动批准或拒绝。"/>
                 </StackPanel>
             </Border>
         </DataTemplate>

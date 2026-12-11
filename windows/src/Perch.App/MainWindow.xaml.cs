@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using Microsoft.Win32;
+using Perch.Core.State;
 
 namespace Perch.App;
 
@@ -60,6 +61,54 @@ public partial class MainWindow : Window
     }
 
     private async void Cancel_Click(object sender, RoutedEventArgs e) => await _viewModel.CancelTurnAsync();
+
+    // --- Pending approvals and questions: only these handlers submit a decision, and
+    // each one carries the decision the reader clicked. Nothing answers on its own. ---
+
+    private async void ApproveInteraction_Click(object sender, RoutedEventArgs e) =>
+        await AnswerAsync(sender, row => row.Approve());
+
+    private async void RejectInteraction_Click(object sender, RoutedEventArgs e) =>
+        await AnswerAsync(sender, row => row.Reject());
+
+    private async void CancelInteraction_Click(object sender, RoutedEventArgs e) =>
+        await AnswerAsync(sender, row => row.Cancel());
+
+    private async void SubmitText_Click(object sender, RoutedEventArgs e) =>
+        await AnswerAsync(sender, row => row.SubmitText());
+
+    private async void AnswerQuestions_Click(object sender, RoutedEventArgs e) =>
+        await AnswerAsync(sender, row => row.Answer());
+
+    private async void ApprovePlan_Click(object sender, RoutedEventArgs e) =>
+        await AnswerAsync(sender, row => row.ApprovePlan());
+
+    private async void RequestPlanChanges_Click(object sender, RoutedEventArgs e) =>
+        await AnswerAsync(sender, row => row.RequestPlanChanges());
+
+    private async void DeferPlan_Click(object sender, RoutedEventArgs e) =>
+        await AnswerAsync(sender, row => row.DeferPlan());
+
+    private async void ResumePlan_Click(object sender, RoutedEventArgs e) =>
+        await AnswerAsync(sender, row => row.ResumePlan());
+
+    private async Task AnswerAsync(object sender, Func<InteractionRow, InteractionReply> reply)
+    {
+        if (((FrameworkElement)sender).DataContext is InteractionRow row)
+            await _viewModel.AnswerAsync(reply(row), row);
+    }
+
+    private async void Option_Click(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is not InteractionOption option) return;
+        // A question's option records the answer; a select request's option submits it.
+        if (option.Question is { } question)
+        {
+            question.Answer = option.Label;
+            return;
+        }
+        await _viewModel.AnswerAsync(option.Owner.Choose(option.Label), option.Owner);
+    }
 
     private async void Composer_KeyDown(object sender, KeyEventArgs e)
     {
