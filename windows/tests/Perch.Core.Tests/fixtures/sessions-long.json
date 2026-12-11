@@ -14,6 +14,8 @@
       "error": null,
       "pending": 0,
       "cancelled": false,
+      "queued": 0,
+      "queuePaused": false,
       "thinking": "medium",
       "context": null,
       "permission": {
@@ -28,6 +30,8 @@
       },
       "turnId": null,
       "turnState": null,
+      "stalled": false,
+      "stalledSince": null,
       "steer": true,
       "runningSubagents": 0,
       "qoderRequestedModel": null
