@@ -618,6 +618,7 @@ struct ConnectionChecks {
         try await checkQoderPermission()
         try await checkClaudePermission()
         try await checkClaudeAttachments()
+        try await checkOmpAttachments()
         try await checkCodexAttachments()
         print("PASS: actual connection resume, cross-session dispatch, receipt recovery, stop evidence and mutation/read separation")
     }
@@ -870,16 +871,42 @@ struct ConnectionChecks {
                      && sent?[0]["data"] == bytes.base64EncodedString(),
                      "The bridge must receive attachment names, media types and bytes")
         precondition(client.attachments[session.id] == nil, "Staged attachments clear once the message is queued")
-        // Other native runtimes still refuse attachments before anything is sent.
+        // A runtime Perch does not carry attachments for still refuses before anything
+        // is sent. Every native runtime carries them now, so the legacy terminal kind
+        // stands in for one that does not.
+        fixture.sessions["a"]?["provider"] = SessionKind.terminal.rawValue
         try await client.refresh()
         client.attachments["a"] = [file]
-        client.drafts["a"] = "not for omp"
+        client.drafts["a"] = "not for a runtime without attachments"
         client.select("a")
         client.send()
-        precondition(client.actionError != nil && !fixture.prompts.contains("a"),
-                     "Non-Claude runtimes must refuse attachments")
+        precondition(client.actionError == L("当前 Agent 不支持发送附件") && !fixture.prompts.contains("a"),
+                     "A runtime without attachment support must refuse before anything is sent")
         client.disconnect()
-        print("PASS: Claude attachments reach the bridge with bytes and stay Claude-only")
+        print("PASS: Claude attachments reach the bridge with bytes, and an unsupported runtime still refuses")
+    }
+
+    @MainActor
+    static func checkOmpAttachments() async throws {
+        let fixture = TransportFixture()
+        let client = NativeAgentConnection(host: SSHHost(name: "OMP", destination: "fixture"), transport: fixture.request)
+        let session = try await client.create(provider: .omp, cwd: "/fixture", model: "gpt-5.4-mini",
+                                              permissionMode: "always-ask")
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("perch-omp-check-\(UUID().uuidString.prefix(8)).png")
+        try bytes.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        client.attachments[session.id] = [file]
+        client.send()
+        await settle { !client.sending && fixture.promptAttachments.count == 1 }
+        let sent = fixture.promptAttachments.values.first
+        precondition(sent?.count == 1 && sent?[0]["name"] == file.lastPathComponent
+                     && sent?[0]["mediaType"] == "image/png"
+                     && sent?[0]["data"] == bytes.base64EncodedString(),
+                     "OMP attachments must reach the bridge with names, media types and bytes")
+        precondition(client.attachments[session.id] == nil, "Staged attachments clear once the message is queued")
+        client.disconnect()
+        print("PASS: OMP attachments reach the bridge with bytes")
     }
 
     @MainActor
