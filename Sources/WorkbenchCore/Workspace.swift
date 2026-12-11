@@ -44,7 +44,7 @@ public struct SessionReference: Codable, Hashable, Identifiable, Sendable {
 public enum WorkspaceDestination: String, Codable, Sendable { case home, session }
 
 public enum WorkQueueSection: String, CaseIterable, Sendable {
-    case attention = "等你处理", review = "待查看结果", running = "运行中", other = "其他会话"
+    case attention = "等你处理", review = "待查看结果", running = "运行中", other = "其他会话"  // l10n-key
 }
 
 public struct WorkspaceSession: Identifiable, Equatable, Sendable {

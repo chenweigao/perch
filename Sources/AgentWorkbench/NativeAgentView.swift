@@ -293,7 +293,7 @@ private struct NativeComposerView: View {
                                          hasDraft: !(connection.drafts[s.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                              || !(connection.attachments[s.id] ?? []).isEmpty,
                                          showsActivity: connection.online && s.interactions.isEmpty,
-                                         queuedSendTitle: defaultMode(s) == .steer ? "Steer" : "Queue",
+                                         queuedSendTitle: defaultMode(s) == .steer ? "Steer" : "Queue",  // l10n-ignore
                                          onSend: { send(defaultMode(s)) },
                                          onStop: { if isCurrent { connection.stop() } },
                                          onQueue: nextTurnSend)
@@ -461,8 +461,8 @@ struct NativeRunControls: View {
                 ForEach(pending) { message in
                     PendingMessageContent(text: message.text,
                                           status: message.mode == .steer && message.state == .accepted
-                                            ? "Accepted · waiting for context" : message.state.label,
-                                          mode: message.mode == .steer ? "Steer" : "Queue") {
+                                            ? "Accepted · waiting for context" : message.state.label,  // l10n-key
+                                          mode: message.mode == .steer ? "Steer" : "Queue") {  // l10n-key
                         if message.state.isEditable {
                             let editable = pending.filter { $0.state.isEditable }
                             if editable.count > 1, let position = editable.firstIndex(where: { $0.id == message.id }) {

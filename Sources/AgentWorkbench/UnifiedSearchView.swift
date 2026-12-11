@@ -45,7 +45,7 @@ final class WorkspaceSearchState {
                 }
             } catch {
                 guard !Task.isCancelled, generation == token else { return }
-                errors.append("\(session.title)：\(error.localizedDescription)")
+                errors.append(L("\(session.title)：\(error.localizedDescription)"))
             }
             progress = L("已检查 \(index + 1) / \(sessions.count) 个在线会话 · \(partial) 个仅覆盖最近 5000 条消息")
             if hits.count >= 500 { progress += L(" · 已达到 500 条结果上限"); break }
@@ -69,7 +69,7 @@ struct UnifiedSearchView: View {
     @Bindable var model: WorkbenchModel
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @State private var scope = "会话"
+    @State private var scope = "会话"  // l10n-ignore
     @State private var projectID = ""
     @State private var selection: String?
     @FocusState private var focused: Bool
@@ -90,13 +90,13 @@ struct UnifiedSearchView: View {
     private var scopedSessions: [WorkspaceSession] { location.map { model.projectSessions($0) } ?? model.allSessions }
     private func results(sessions: [WorkspaceSession]) -> [Result] {
         switch scope {
-        case "会话": return sessions.map {
+        case "会话": return sessions.map {  // l10n-ignore
             Result(id: $0.id, title: $0.title, detail: "\($0.hostName) · \($0.directory)", enabled: $0.online && !$0.archived, destination: .session($0))
         }
-        case "历史": return state.hits.map {
+        case "历史": return state.hits.map {  // l10n-ignore
             Result(id: $0.id, title: $0.session.title, detail: $0.excerpt, enabled: true, destination: .history($0))
         }
-        case "成果":
+        case "成果":  // l10n-ignore
             let references = Set(scopedSessions.map(\.reference))
             return model.workspace.groups.flatMap { group in
                 group.outcomes.filter { outcome in
@@ -104,14 +104,14 @@ struct UnifiedSearchView: View {
                     && (query.isEmpty || "\(outcome.title) \(outcome.detail) \(outcome.link)".localizedStandardContains(query))
                 }.map { Result(id: "\(group.id):\($0.id)", title: $0.title, detail: "\(group.name) · \($0.detail)", enabled: !$0.link.isEmpty, destination: .outcome($0)) }
             }
-        case "文件": return (state.files?.hits ?? []).map {
+        case "文件": return (state.files?.hits ?? []).map {  // l10n-ignore
             Result(id: $0.id, title: "\($0.path):\($0.line)", detail: $0.excerpt, enabled: true, destination: .file($0))
         }
         default: return []
         }
     }
     var body: some View {
-        let sessions = scope == "会话" ? scopedSessions.filter { $0.matchesSearch(query) } : []
+        let sessions = scope == "会话" ? scopedSessions.filter { $0.matchesSearch(query) } : []  // l10n-ignore
         let rows = results(sessions: sessions)
         let available = rows.filter(\.enabled)
         VStack(alignment: .leading, spacing: 12) {
@@ -126,7 +126,7 @@ struct UnifiedSearchView: View {
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Picker("范围", selection: $scope) {
-                ForEach(["会话", "历史", "成果", "文件"], id: \.self) { Text(LocalizedStringKey($0)).tag($0) }
+                ForEach(["会话", "历史", "成果", "文件"], id: \.self) { Text(LocalizedStringKey($0)).tag($0) }  // l10n-key
             }.pickerStyle(.segmented)
             Picker("项目", selection: $projectID) {
                 Text("全部项目").tag("")
@@ -134,9 +134,11 @@ struct UnifiedSearchView: View {
                     if let location = project.location { Text("\(project.title) · \(location.hostName)").tag(project.id) }
                 }
             }
-            if ["历史", "文件"].contains(scope) {
+            if ["历史", "文件"].contains(scope) {  // l10n-ignore
                 DisclosureGroup("搜索范围说明") {
-                    if scope == "历史" { Text("显式读取在线会话历史，每个会话最多 5000 条消息；搜索不会切换当前会话。") }
+                    if scope == "历史" {  // l10n-ignore
+                        Text("显式读取在线会话历史，每个会话最多 5000 条消息；搜索不会切换当前会话。")
+                    }
                     else { Text("选择项目后搜索文件名与正文。最多检查 1000 个文本文件 / 25 MiB，每个文件最多 3 处匹配；跳过构建目录、符号链接和大于 1 MiB 的文件。") }
                 }.font(.subheadline).foregroundStyle(.secondary)
             }
@@ -161,8 +163,8 @@ struct UnifiedSearchView: View {
                 .onChange(of: selection) { _, value in if let value { proxy.scrollTo(value) } }
             }
             if state.loading { ProgressView().controlSize(.small) }
-            if !state.progress.isEmpty && scope == "历史" { Text(state.progress).font(.subheadline).foregroundStyle(.secondary) }
-            if let result = state.files, scope == "文件" {
+            if !state.progress.isEmpty && scope == "历史" { Text(state.progress).font(.subheadline).foregroundStyle(.secondary) }  // l10n-ignore
+            if let result = state.files, scope == "文件" {  // l10n-ignore
                 Text("已检查 \(result.inspected) 个文件 · 跳过 \(result.skipped) 个").font(.subheadline).foregroundStyle(.secondary)
                 if result.limited { Text("已达搜索上限").font(.subheadline).foregroundStyle(.secondary) }
             }
@@ -180,18 +182,18 @@ struct UnifiedSearchView: View {
             #endif
             .task(id: request?.id) {
                 guard let request else { return }
-                if request.scope == "历史" {
+                if request.scope == "历史" {  // l10n-ignore
                     await state.history(query: request.query, sessions: request.sessions.filter { $0.online && !$0.archived && $0.reference.kind != .terminal }, model: model)
-                } else if request.scope == "文件", let location = request.location,
+                } else if request.scope == "文件", let location = request.location,  // l10n-ignore
                           let host = model.connections.first(where: { $0.id == location.hostID })?.host {
                     await state.fileSearch(query: request.query, location: location, host: host)
-                } else if request.scope == "文件" { state.errors = [L("项目所在环境已移除，无法读取文件。")] }
+                } else if request.scope == "文件" { state.errors = [L("项目所在环境已移除，无法读取文件。")] }  // l10n-ignore
             }
             .onChange(of: scope) { _, _ in cancelSearch(); focused = true }
             .onChange(of: projectID) { _, _ in cancelSearch() }
             .onChange(of: query) { _, _ in
                 selection = available.first?.id
-                if ["历史", "文件"].contains(scope) { cancelSearch() }
+                if ["历史", "文件"].contains(scope) { cancelSearch() }  // l10n-ignore
             }
     }
     private func cancelSearch() { request = nil; state.reset(); selection = nil }
@@ -199,12 +201,12 @@ struct UnifiedSearchView: View {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { cancelSearch(); return }
         state.reset()
-        if scope == "文件" && location == nil { state.errors = [L("请先选择文件所在的项目。")]; return }
+        if scope == "文件" && location == nil { state.errors = [L("请先选择文件所在的项目。")]; return }  // l10n-ignore
         request = Request(query: text, scope: scope, location: location, sessions: scopedSessions)
     }
     private func submit(_ rows: [Result]) {
         if let row = rows.first(where: { $0.id == selection && $0.enabled }) { open(row) }
-        else if let row = rows.first(where: \.enabled), ["会话", "成果"].contains(scope) { open(row) }
+        else if let row = rows.first(where: \.enabled), ["会话", "成果"].contains(scope) { open(row) }  // l10n-ignore
         else { search() }
     }
     private func move(_ delta: Int, key: KeyPress, rows: [Result]) -> KeyPress.Result {

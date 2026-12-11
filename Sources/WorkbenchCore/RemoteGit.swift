@@ -19,13 +19,13 @@ public struct RemoteGitEntry: Equatable, Identifiable, Sendable {
     public var changeLabel: String { Self.name(worktreeStatus) ?? "" }
     private static func name(_ code: Character) -> String? {
         switch code {
-        case "M": return "已修改"
-        case "A": return "新增"
-        case "D": return "已删除"
-        case "R": return "重命名"
-        case "C": return "已复制"
-        case "T": return "类型变更"
-        case "U": return "冲突"
+        case "M": return "已修改"  // l10n-key
+        case "A": return "新增"  // l10n-key
+        case "D": return "已删除"  // l10n-key
+        case "R": return "重命名"  // l10n-key
+        case "C": return "已复制"  // l10n-key
+        case "T": return "类型变更"  // l10n-key
+        case "U": return "冲突"  // l10n-key
         default: return nil
         }
     }

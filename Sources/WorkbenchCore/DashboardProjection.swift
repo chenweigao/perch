@@ -29,10 +29,10 @@ public enum DashboardEmptyState: Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .noEnvironment: return "先连接一台运行 Agent 的机器"
-        case .noSessions: return "选择 Agent 和工作目录后开始"
-        case .nothingPending: return "当前范围内没有待处理或运行中的事项"
-        case .noMatches: return "当前筛选下没有会话"
+        case .noEnvironment: return "先连接一台运行 Agent 的机器"  // l10n-key
+        case .noSessions: return "选择 Agent 和工作目录后开始"  // l10n-key
+        case .nothingPending: return "当前范围内没有待处理或运行中的事项"  // l10n-key
+        case .noMatches: return "当前筛选下没有会话"  // l10n-key
         }
     }
 }

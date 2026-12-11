@@ -373,9 +373,9 @@ enum ComposerAttachments {
     /// so callers look the key up with `L(key:)`.
     static func refusal(for url: URL) -> String? {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true else { return "Only regular files can be attached." }
+              values.isRegularFile == true else { return "Only regular files can be attached." }  // l10n-key
         if let size = values.fileSize, size > maximumAttachmentBytes {
-            return "Files over 200 MB cannot be uploaded as attachments."
+            return "Files over 200 MB cannot be uploaded as attachments."  // l10n-key
         }
         return nil
     }

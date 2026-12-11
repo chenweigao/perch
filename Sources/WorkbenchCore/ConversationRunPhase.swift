@@ -23,13 +23,13 @@ public enum ConversationRunPhase: Equatable, Sendable {
     public var needsInput: Bool { self == .waitingForConfirmation || self == .waitingForAnswer }
     public var titleKey: String {
         switch self {
-        case .thinking: return "正在思考"
-        case .running: return "正在处理"
-        case .executing: return "正在执行"
-        case .responding: return "正在回复"
-        case .waitingForConfirmation: return "等待你确认"
-        case .waitingForAnswer: return "等待你回答"
-        case .stopping: return "正在停止"
+        case .thinking: return "正在思考"  // l10n-key
+        case .running: return "正在处理"  // l10n-key
+        case .executing: return "正在执行"  // l10n-key
+        case .responding: return "正在回复"  // l10n-key
+        case .waitingForConfirmation: return "等待你确认"  // l10n-key
+        case .waitingForAnswer: return "等待你回答"  // l10n-key
+        case .stopping: return "正在停止"  // l10n-key
         }
     }
 }

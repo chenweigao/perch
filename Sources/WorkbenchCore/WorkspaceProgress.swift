@@ -3,7 +3,7 @@ import Foundation
 public enum GroupStage: String, Codable, CaseIterable, Sendable {
     case active, paused, completed
     public var title: String {
-        switch self { case .active: return "进行中"; case .paused: return "已暂停"; case .completed: return "已完成" }
+        switch self { case .active: return "进行中"; case .paused: return "已暂停"; case .completed: return "已完成" }  // l10n-key
     }
 }
 

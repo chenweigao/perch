@@ -234,7 +234,7 @@ private struct KimiComposerView: View {
                                          showsActivity: connection.online && connection.snapshotReady
                                              && connection.conversation?.snapshot.pendingApprovals.isEmpty == true
                                              && connection.conversation?.snapshot.pendingQuestions.isEmpty == true,
-                                         queuedSendTitle: isCommandDraft ? "Run command" : "Steer",
+                                         queuedSendTitle: isCommandDraft ? "Run command" : "Steer",  // l10n-ignore
                                          onSend: { connection.sendPrompt() }, onStop: { connection.abort() },
                                          onQueue: nextTurnSend)
                 }
@@ -360,7 +360,7 @@ private struct KimiQueuedMessages: View {
         }
         ForEach(items) { message in
             PendingMessageContent(text: message.text, status: message.state.label,
-                                  mode: message.mode == .steer ? "Steer" : "Queue") {
+                                  mode: message.mode == .steer ? "Steer" : "Queue") {  // l10n-key
                 if message.state.isEditable {
                     // Reorder like ccgui's queue rows: arrows stay visible
                     // at both ends and disable instead of disappearing.
