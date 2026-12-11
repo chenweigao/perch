@@ -171,6 +171,8 @@ OMP、Qoder CN 与 Qoder 使用各自 kind 的稳定会话引用，加入同一�
 筛选时行内不重复组名、芯片与筛选空状态。
 `scripts/check-localization-runtime.sh` 同样无法执行：新构建的命令行二进制在本机被直接 SIGKILL，
 签名后仍然如此；另外 /tmp 下新构建的可执行文件也会被 SIGKILL，构建产物要放在仓库目录内。
+两个运行时检查现在都把产物建在仓库的 `.local/` 下，并经 `scripts/check-run-outcome.py` 启动：
+被杀、超时或起不来时脚本以退出码 3 打印 NOT VERIFIED，不再可能记成通过；断言失败才是 1。
 新增键的表覆盖与占位符对齐由 `check-localization.py` 保证。
 
 ## 通知与阅读缓存（2026-09-25）

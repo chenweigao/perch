@@ -23,15 +23,8 @@ app = Path(sys.argv[1])
 }))
 PY
 codesign --force --sign - "$app"
-python3 - "$app" "$work/result.json" <<'PY'
-import json
-import os
-import subprocess
-import sys
-from pathlib import Path
-app, receipt = map(Path, sys.argv[1:])
-subprocess.run([str(app / 'Contents/MacOS/ComposerChecks')], check=True, timeout=30,
-               env=dict(os.environ, COMPOSER_CHECK_RESULT=str(receipt)))
-result = json.loads(receipt.read_text())
-assert result['status'] == 'passed', result
-PY
+# A host that kills the binary must not read as a pass: the runner separates a real
+# failure (1) from a run that never reached a verdict (3).
+COMPOSER_CHECK_RESULT="$work/result.json" python3 scripts/check-run-outcome.py \
+    --label "ComposerChecks" --receipt "$work/result.json" --timeout 30 \
+    -- "$app/Contents/MacOS/ComposerChecks"
