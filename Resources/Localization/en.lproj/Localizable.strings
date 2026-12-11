@@ -91,6 +91,7 @@
 "就绪" = "Ready";
 "等你处理" = "Needs Attention";
 "已停止" = "Stopped";
+"无响应" = "No response";
 "终端" = "Terminal";
 "本机" = "This Mac";
 "归档操作已记录，列表同步失败：%@" = "Archive action recorded; list sync failed: %@";

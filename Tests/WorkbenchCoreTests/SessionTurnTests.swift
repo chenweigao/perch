@@ -10,10 +10,12 @@ func checkSessionTurn() throws {
         // Fixture JSON: a decoding failure is a broken test, not a case to handle.
         return try! KimiWire.decoder().decode(KimiSession.self, from: JSONSerialization.data(withJSONObject: raw))
     }
-    func native(busy: Bool = false, pending: Int = 0, completed: Int = 0, error: String? = nil, cancelled: Bool = false) -> NativeAgentSession {
+    func native(busy: Bool = false, pending: Int = 0, completed: Int = 0, error: String? = nil, cancelled: Bool = false,
+                stalled: Bool = false) -> NativeAgentSession {
         var raw: [String: Any] = ["id": "n", "provider": "claude", "title": "Native", "cwd": "/tmp", "busy": busy, "archived": false,
                                   "updated": 1, "completed": completed, "pending": pending, "model": "m", "cancelled": cancelled]
         if let error { raw["error"] = error }
+        if stalled { raw["stalled"] = true; raw["stalledSince"] = 1 }
         return try! NativeAgentWire.decode(NativeAgentSession.self, from: JSONSerialization.data(withJSONObject: raw))
     }
 
@@ -40,6 +42,16 @@ func checkSessionTurn() throws {
     let nativeDone = SessionTurn(native: native(completed: 3, cancelled: true))
     precondition(nativeDone.state == .finished && nativeDone.completion == "3" && nativeDone.section(reviewed: "2") == .review)
     precondition(SessionTurn(native: native()).section(reviewed: nil) == .other)
+
+    // A runtime that stopped answering is the bridge's verdict, not a failure: the row
+    // says so while the turn keeps running, and a row without the field is unaffected.
+    precondition(native(busy: true, stalled: true).status == "无响应")
+    precondition(native(busy: true).status == "运行中")
+    precondition(native(busy: true, pending: 1, stalled: true).status == "等你处理",
+                 "A turn waiting on the reader outranks a stall the bridge never reports")
+    precondition(SessionTurn(native: native(busy: true, stalled: true)).state == .running,
+                 "A stalled turn is still running, so it is never failed or finished")
+    precondition(native(busy: true, stalled: true).stalledSince == 1)
 
     // The workspace's sections are the same function.
     var workspace = LocalWorkspace()

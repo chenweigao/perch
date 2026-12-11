@@ -195,6 +195,20 @@ private final class TransportFixture {
 
 @main
 struct ConnectionChecks {
+    /// The newest bridge this build still reads while an upgrade waits for a safe
+    /// window. The transition checks play that process, so they follow
+    /// `SERVICE_VERSION` instead of naming a version that a later bump refuses:
+    /// a v15 client reads v14, a v18 client reads v17, and nothing older.
+    static let previousBridgeVersion: Int = {
+        let expected = RemoteSetup.bridgeServiceVersion
+        guard let serving = (1..<expected).last(where: { RemoteSetup.bridgeTransitionCompatible(serving: $0) }) else {
+            let message = "No bridge older than v\(expected) stays readable during an upgrade window"
+            FileHandle.standardError.write(Data((message + "\n").utf8))
+            preconditionFailure(message)
+        }
+        return serving
+    }()
+
     @MainActor
     static func settle(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async {
         // A yield count is not a timeout: it can expire before off-actor decoding
@@ -294,21 +308,22 @@ struct ConnectionChecks {
         return client
     }
 
-    /// A v15 client meets the v14 process that still runs a Codex task. The
+    /// A current client meets the newest bridge it still reads, and that process
+    /// still runs a Codex task. The
     /// connection comes up through the old bridge, the
     /// catalog loads on a cold start, selection and a steering write work, and the
     /// transition names the protecting task.
     @MainActor
     static func checkBridgeTransitionKeepsCatalogLive() async throws {
         let fixture = TransportFixture()
-        fixture.healthVersion = 14
+        fixture.healthVersion = previousBridgeVersion
         fixture.sessions["a"]?["busy"] = true
         fixture.ensureEndpoint = ["port": 43210, "token": "fixture-token", "pid": 1234, "restartPending": 1]
         let client = transitionClient(fixture, "Transition")
         await client.connectOnceForCheck()
         precondition(client.online && client.error == nil,
                      "A compatible old bridge keeps the connection up during the upgrade window")
-        precondition(client.bridgeTransition == BridgeTransition(serving: 14, activeTasks: 1))
+        precondition(client.bridgeTransition == BridgeTransition(serving: previousBridgeVersion, activeTasks: 1))
         precondition(!client.needsBridgeUpdate, "A staged update is not a missing update")
         precondition(client.runtime.version == "fixture-implementation",
                      "The serving process identity is still reported")
@@ -319,7 +334,7 @@ struct ConnectionChecks {
                      "The running task stays listed during the window")
         client.select("a")
         await settle { client.snapshot?.id == "a" }
-        // The v14 write path is identical for a steering message; it must flow.
+        // The old write path is identical for a steering message; it must flow.
         precondition(client.modes(for: "a").contains(.steer))
         client.drafts["a"] = "继续处理这个子任务"
         client.send(mode: .steer)
@@ -335,7 +350,7 @@ struct ConnectionChecks {
     @MainActor
     static func checkBridgeTransitionSwitchesWhenIdle() async throws {
         let fixture = TransportFixture()
-        fixture.healthVersion = 14
+        fixture.healthVersion = previousBridgeVersion
         fixture.sessions["a"]?["busy"] = true
         fixture.ensureEndpoint = ["port": 43210, "token": "fixture-token", "pid": 1234, "restartPending": 2]
         let client = transitionClient(fixture, "Switch")
@@ -348,7 +363,7 @@ struct ConnectionChecks {
         let started = Date()
         // The first recheck still finds two active sessions: only the count moves.
         for tick in 0..<4 { try await client.poll(now: started.addingTimeInterval(Double(tick) * 0.4)) }
-        precondition(client.bridgeTransition == BridgeTransition(serving: 14, activeTasks: 2),
+        precondition(client.bridgeTransition == BridgeTransition(serving: previousBridgeVersion, activeTasks: 2),
                      "A busy window rechecks without switching")
         precondition(fixture.ensureProbes >= 2, "The window re-probes the endpoint")
         // The tasks finish and the staged service has replaced the old process.
@@ -379,6 +394,8 @@ struct ConnectionChecks {
         try await client.refresh()
         precondition(client.online && client.sessions.count == 2 && client.bridgeTransition == nil)
         // The component is updated while a v11 process still serves a task.
+        precondition(!RemoteSetup.bridgeTransitionCompatible(serving: 11),
+                     "The gate case needs a bridge this build no longer reads")
         fixture.healthVersion = 11
         fixture.ensureEndpoint = ["port": 43210, "token": "fixture-token", "pid": 1234, "restartPending": 1]
         await client.connectOnceForCheck()
@@ -398,8 +415,9 @@ struct ConnectionChecks {
         fixture.healthVersion = RemoteSetup.bridgeServiceVersion + 1
         await client.connectOnceForCheck()
         precondition(!client.online && client.bridgeTransition == nil && !client.needsBridgeUpdate)
-        // Idleness that cannot be confirmed is refused before any bridge read.
-        fixture.healthVersion = 14
+        // Idleness that cannot be confirmed is refused before any bridge read. The
+        // serving version is one this build reads, so only the -1 answer can gate it.
+        fixture.healthVersion = previousBridgeVersion
         let healthBefore = fixture.healthRequests
         fixture.ensureEndpoint = ["port": 43210, "token": "fixture-token", "pid": 1234, "restartPending": -1]
         await client.connectOnceForCheck()
@@ -413,7 +431,7 @@ struct ConnectionChecks {
     @MainActor
     static func checkBridgeTransitionIsolationAcrossHosts() async throws {
         let upgrading = TransportFixture()
-        upgrading.healthVersion = 14
+        upgrading.healthVersion = previousBridgeVersion
         upgrading.ensureEndpoint = ["port": 43210, "token": "fixture-token", "pid": 1234, "restartPending": 1]
         let steady = TransportFixture()
         let upgradingClient = transitionClient(upgrading, "Upgrading")

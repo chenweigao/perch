@@ -28,6 +28,8 @@
       },
       "turnId": "turn-1",
       "turnState": "running",
+      "stalled": false,
+      "stalledSince": null,
       "steer": true,
       "runningSubagents": 0,
       "qoderRequestedModel": null
@@ -60,6 +62,8 @@
       },
       "turnId": "turn-9",
       "turnState": "running",
+      "stalled": false,
+      "stalledSince": null,
       "steer": true,
       "runningSubagents": 0,
       "qoderRequestedModel": null
@@ -92,6 +96,8 @@
       },
       "turnId": null,
       "turnState": null,
+      "stalled": false,
+      "stalledSince": null,
       "steer": true,
       "runningSubagents": 0,
       "qoderRequestedModel": null
