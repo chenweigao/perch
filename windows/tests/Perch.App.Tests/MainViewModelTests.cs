@@ -231,6 +231,64 @@ public sealed class MainViewModelTests
         Assert.True(scenario.Processes[0].Killed);
     });
 
+    [Fact]
+    public Task AParkedQueueIsShownAndOnlyResumedWhenTheReaderAsks() => OnDispatcher(async () =>
+    {
+        await using var scenario = new Scenario { ConfigureBridge = bridge =>
+        {
+            bridge.CatalogFixture = "sessions-queue.json";
+            bridge.SnapshotFixture = "session-snapshot-queue-parked.json";
+        } };
+        await scenario.ConnectAsync();
+        var view = scenario.View;
+        var bridge = scenario.Bridges[0];
+        view.SelectedSession = view.Sessions.Single(s => s.Id == "ses-queue");
+
+        await scenario.Coordinators[0].Controller!.PollOnceAsync(default);
+
+        Assert.True(view.HasQueue);
+        Assert.True(view.QueuePaused);
+        var row = Assert.Single(view.Queued);
+        Assert.Equal("req-queue-1", row.Id);
+        Assert.True(row.IsParked);
+        // Reading a parked queue resumes nothing: nothing was sent to the bridge.
+        Assert.Equal(0, bridge.QueueCalls);
+
+        await view.ResumeQueueAsync();
+
+        Assert.Equal(1, bridge.QueueCalls);
+        Assert.Contains("恢复", view.StatusText);
+    });
+
+    [Fact]
+    public Task QueueingFromTheComposerSendsTheBridgesQueueFlag() => OnDispatcher(async () =>
+    {
+        await using var scenario = new Scenario { ConfigureBridge = bridge =>
+        {
+            bridge.CatalogFixture = "sessions-queue.json";
+            bridge.SnapshotFixture = "session-snapshot-queue.json";
+        } };
+        await scenario.ConnectAsync();
+        var view = scenario.View;
+        var bridge = scenario.Bridges[0];
+        view.SelectedSession = view.Sessions.Single(s => s.Id == "ses-queue");
+        await scenario.Coordinators[0].Controller!.PollOnceAsync(default);
+        Assert.True(view.IsBusy);
+
+        view.Composer = "排队消息";
+        Assert.True(view.CanQueueSend);
+
+        var sending = view.SendQueuedAsync();
+        await bridge.SendEntered.Task;
+        bridge.SendResult.SetResult("""{"id":"fixture-request","status":"queued","mode":"queue"}""");
+        await sending;
+
+        using var document = System.Text.Json.JsonDocument.Parse(BridgeJson.Write(bridge.LastPromptBody!));
+        Assert.True(document.RootElement.GetProperty("queue").GetBoolean());
+        Assert.Equal("排队消息", document.RootElement.GetProperty("text").GetString());
+        Assert.Equal(string.Empty, view.Composer);
+    });
+
     private const string Receipt = """{"id":"fixture-request","status":"accepted","runtimeTurnId":"turn-1"}""";
 
     private static async Task OnDispatcher(Func<Task> body)
@@ -261,6 +319,10 @@ public sealed class MainViewModelTests
         public List<ConnectionCoordinator> Coordinators { get; } = new();
         public TaskCompletionSource ProcessStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// Applied to every bridge before it is handed to the coordinator, so a scenario
+        /// can choose which fixtures the bridge serves.
+        public Action<TestBridge>? ConfigureBridge { get; set; }
+
         public Scenario(bool probeReady = true)
         {
             View = new MainViewModel(Dispatcher.CurrentDispatcher, provider =>
@@ -274,6 +336,7 @@ public sealed class MainViewModelTests
                 }
                 var process = new TestProcess();
                 var bridge = new TestBridge();
+                ConfigureBridge?.Invoke(bridge);
                 Processes.Add(process);
                 Bridges.Add(bridge);
                 var coordinator = new ConnectionCoordinator(new TestLauncher(process, ProcessStarted),
@@ -310,6 +373,15 @@ public sealed class MainViewModelTests
         public bool Disposed { get; private set; }
         public int AbortCalls { get; private set; }
         public string? SnapshotError { get; set; }
+
+        /// Which fixtures this bridge serves; the defaults are the ones the other
+        /// scenarios rely on.
+        public string? CatalogFixture { get; set; }
+        public string? SnapshotFixture { get; set; }
+
+        public int QueueCalls { get; private set; }
+        public object? LastPromptBody { get; private set; }
+
         public TaskCompletionSource SendEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<string> SendResult { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource CatalogEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -332,10 +404,11 @@ public sealed class MainViewModelTests
                         throw;
                     }
                 }
-                return Fixture("sessions.json");
+                return Fixture(CatalogFixture ?? "sessions.json");
             }
             if (request.PathAndQuery.EndsWith("/prompt"))
             {
+                LastPromptBody = request.Body;
                 SendEntered.TrySetResult();
                 return await SendResult.Task.WaitAsync(cancellationToken);
             }
@@ -344,13 +417,18 @@ public sealed class MainViewModelTests
                 AbortCalls++;
                 return """{"ok":true}""";
             }
+            if (request.PathAndQuery.EndsWith("/queue"))
+            {
+                QueueCalls++;
+                return """{"ok":true}""";
+            }
             if (SnapshotError is not null)
             {
                 var snapshot = System.Text.Json.Nodes.JsonNode.Parse(Fixture("session-snapshot-idle.json"))!;
                 snapshot["error"] = SnapshotError;
                 return snapshot.ToJsonString();
             }
-            return Fixture("session-snapshot-idle.json");
+            return Fixture(SnapshotFixture ?? "session-snapshot-idle.json");
         }
 
         public void Dispose() => Disposed = true;

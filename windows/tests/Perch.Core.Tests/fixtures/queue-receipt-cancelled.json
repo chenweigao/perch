@@ -1,0 +1,8 @@
+{
+  "id": "req-queue-1",
+  "digest": "239f2c132df53001fae63efa357df92b78e76aef7f2c3196e6e1345eb6925f23",
+  "text": "排队消息：中文 🚀 & \"引号\"",
+  "status": "cancelled",
+  "mode": "queue",
+  "error": "已停止，排队消息未发送"
+}

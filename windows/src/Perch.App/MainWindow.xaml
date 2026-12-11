@@ -247,6 +247,7 @@
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <Grid Grid.Row="0">
@@ -270,7 +271,43 @@
                     <ItemsControl ItemsSource="{Binding Interactions}" ItemTemplate="{StaticResource InteractionTemplate}"/>
                 </Border>
 
-                <Grid Grid.Row="2" Margin="12">
+                <!-- The bridge's own next-turn queue. Reading it never acts on it: a parked
+                     queue stays parked, and only the buttons below change it. -->
+                <Border Grid.Row="2" Padding="12,6" Background="{StaticResource PanelBrush}"
+                        Visibility="{Binding HasQueue, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,0,0,4"
+                                   TextWrapping="Wrap"
+                                   Text="远端排队消息：保存在桥接侧，当前回合结束后按序发送；停止或发送失败会暂停队列，需要你手动恢复。"/>
+                        <ItemsControl ItemsSource="{Binding Queued}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="{Binding Text}" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding StateText}" Foreground="{StaticResource MutedBrush}"
+                                                       FontSize="11"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="取消这条" Click="CancelQueued_Click"
+                                                Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                            <Button Content="恢复队列" Click="ResumeQueue_Click" Margin="0,0,8,0"
+                                    Visibility="{Binding QueuePaused, Converter={StaticResource BoolToVisibility}}"/>
+                            <Button Content="暂停队列" Click="PauseQueue_Click"
+                                    Visibility="{Binding QueuePaused, Converter={StaticResource InverseBoolToVisibility}}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Grid Grid.Row="3" Margin="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
@@ -288,6 +325,9 @@
                                Text="Enter 发送，Shift+Enter 换行；中文、emoji、引号与路径原样发送。"/>
                     <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Content="取消回合" IsEnabled="{Binding CanCancel}" Click="Cancel_Click"/>
+                        <Button Content="排队发送" IsEnabled="{Binding CanQueueSend}" Click="SendQueued_Click"
+                                Margin="8,0,8,0"
+                                ToolTip="回合运行中时，让这条消息在远端排队，等回合结束后按序发送"/>
                         <Button Content="发送" IsEnabled="{Binding CanSend}" Click="Send_Click" MinWidth="80"
                                 Background="{StaticResource AccentBrush}" Foreground="White" FontWeight="SemiBold"/>
                     </StackPanel>

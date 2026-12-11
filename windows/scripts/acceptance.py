@@ -71,6 +71,10 @@ STEPS = [
     ("Failure paths", "Kill the SSH connection (drop the VPN): the UI reports a fault and offers reconnect "
                       "without crashing or leaking the token."),
     ("Token file ACL", "A token file readable by Users must be refused; one readable only by you must load."),
+    ("Queue", "With a turn running, send a message with 排队发送: it must appear in the queue panel and wait, "
+              "never steering the live turn. Click 取消回合: the queue must park (text kept, nothing sent) and "
+              "stay parked until 恢复队列. A second client on the same session must show the same entries. "
+              "取消这条 on one entry must remove only that message. Queueing while offline must be refused."),
 ]
 
 README_STEP = re.compile(r"^\s*(\d+)\. \*\*(.+?)\.\*\*", re.M)

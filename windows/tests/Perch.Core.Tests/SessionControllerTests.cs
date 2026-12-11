@@ -28,6 +28,12 @@ public sealed class FixtureBridge : IBridgeTransport
     public string? AnswerError { get; set; }
     public int AnswerStatus { get; set; } = 400;
 
+    /// Every `/queue` action the client sent, with the body it carried. `QueueError` makes
+    /// the route refuse the way the bridge refuses an entry it no longer holds.
+    public int QueueCalls { get; private set; }
+    public object? LastQueueBody { get; private set; }
+    public string? QueueError { get; set; }
+
     /// Holds every older-page read (`before=`) until the gate opens, so a test can change
     /// the selection while one is genuinely in flight.
     public Task? OlderGate { get; set; }
@@ -83,6 +89,13 @@ public sealed class FixtureBridge : IBridgeTransport
                 AbortCalls++;
                 LastAbortTurnId = ExtractTurnId(request.Body);
                 if (NextError is not null) throw new BridgeException(NextError) { StatusCode = 400 };
+                return "{\"ok\":true}";
+            }
+            if (request.PathAndQuery.EndsWith("/queue"))
+            {
+                QueueCalls++;
+                LastQueueBody = request.Body;
+                if (QueueError is not null) throw new BridgeException(QueueError) { StatusCode = 400 };
                 return "{\"ok\":true}";
             }
             if (NextError is not null) throw new BridgeException(NextError) { StatusCode = 400 };

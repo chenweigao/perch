@@ -62,6 +62,22 @@ public partial class MainWindow : Window
 
     private async void Cancel_Click(object sender, RoutedEventArgs e) => await _viewModel.CancelTurnAsync();
 
+    /// Sends the composer text into the bridge's own next-turn queue instead of steering
+    /// the live turn. The bridge persists it, so it goes out in order even after this
+    /// client has exited.
+    private async void SendQueued_Click(object sender, RoutedEventArgs e) => await _viewModel.SendQueuedAsync();
+
+    private async void ResumeQueue_Click(object sender, RoutedEventArgs e) => await _viewModel.ResumeQueueAsync();
+
+    private async void PauseQueue_Click(object sender, RoutedEventArgs e) => await _viewModel.PauseQueueAsync();
+
+    /// Drops the one waiting message the reader clicked. Nothing else in the queue moves.
+    private async void CancelQueued_Click(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is QueuedRow row)
+            await _viewModel.CancelQueuedAsync(row);
+    }
+
     /// Reads one older page. The page is prepended above what the reader is looking at,
     /// so the scroll position moves down by exactly the height that was added and the
     /// message they were reading stays where it was.

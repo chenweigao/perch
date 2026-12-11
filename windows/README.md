@@ -10,12 +10,14 @@ herdrm. It talks to the same remote bridge as the macOS client —
 
 > **Scope of this MVP.** Connect to an already-running bridge, list sessions, open a
 > session, load and incrementally stream its messages, page back through older history,
-> send a message, answer a pending
+> send a message, queue a message behind a running turn (and resume, pause or cancel the
+> bridge's next-turn queue), answer a pending
 > approval or question, and cancel the current turn. It supports the existing `codex`
 > sessions the bridge already serves. It does **not** install or start the remote service
 > or create sessions. A pending approval is answered **only** by an explicit click:
 > polling never answers, an offline client refuses instead of queueing, and nothing is
-> ever auto-approved or auto-denied.
+> ever auto-approved or auto-denied. The same holds for the queue: reading it never
+> resumes, pauses or cancels anything.
 
 ---
 
@@ -26,7 +28,7 @@ There is **no Windows GUI, no real `ssh.exe`, and no remote bridge** on that hos
 
 **Actually run and passing (this host, Linux):**
 
-- `windows/scripts/Test.ps1` — the core suite passes (`dotnet test`); CI reports **173 core
+- `windows/scripts/Test.ps1` — the core suite passes (`dotnet test`); CI reports **185 core
   tests** (`Perch.Core.Tests`, net8.0) on both its Linux and its Windows job. The core library
   has no WPF/Windows dependency, so the protocol, SSH-argument, transcript-merge,
   session-state, and secret-handling tests run natively on Linux.
@@ -56,7 +58,7 @@ The CI workflow (`.github/workflows/windows-client.yml`) has two jobs:
 - `ubuntu-24.04` regenerates the Unix bridge fixtures, checks for drift, runs the core
   tests and cross-builds/publishes win-x64.
 - `windows-2022` runs those core tests plus WPF ViewModel regressions on a real STA
-  dispatcher (CI reports **13** `Perch.App.Tests`), then builds and publishes a
+  dispatcher (CI reports **15** `Perch.App.Tests`), then builds and publishes a
   self-contained win-x64 client.
 
 The WPF tests control HTTP/SSH dependencies. They cover edits during a pending send,
@@ -65,11 +67,14 @@ reconnecting, and disconnecting while a connection is starting. They do not rend
 or click the window, start real SSH, inspect a real token-file ACL, or use live agents.
 CI results are recorded on the PR; the manual acceptance below remains pending.
 
-**History paging was added later, on a Linux host that has neither the .NET SDK nor
-PowerShell.** The paging code and its tests were therefore never executed on the
-development host: they are checked only by the CI jobs above. The **加载更早的记录**
-button and its scroll anchoring have **no automated coverage at all** — they need the
-manual acceptance step below on a real Windows machine.
+**History paging and the next-turn queue were added later, on a Linux host.** The whole
+`Perch.Core.Tests` suite — paging and queue included — was run there with a locally
+installed .NET 8 SDK (`dotnet test`: 185 tests, 0 failures) and the WPF app was
+cross-built for `net8.0-windows` (0 warnings, 0 errors). PowerShell is not installed on
+that host, so `scripts/Test.ps1`, `Build.ps1` and `Publish.ps1` themselves were not
+executed for these changes; CI runs them. The **加载更早的记录** button, its scroll
+anchoring and the queue panel have **no automated coverage of the rendered window** — they
+need the manual acceptance steps below on a real Windows machine.
 
 ---
 
@@ -123,6 +128,8 @@ shapes are the ones in `windows/tests/.../fixtures/`, generated from that file.
 | Poll for updates | `GET /sessions/{id}?revision={r}&start={s}&epoch={e}` | Streaming is **revision polling with deltas**, not SSE/WebSocket. Returns `{"unchanged":true}` when `revision` matches, else a snapshot whose `history.indices` name the changed message positions. |
 | Send (idle) | `POST /sessions/{id}/prompt` `{requestId,text}` | `requestId` makes a resend idempotent; the bridge echoes the user message under that id. |
 | Send (busy) | `POST /sessions/{id}/steer` `{requestId,text}` | Codex running guidance; only when the snapshot says the turn is live. |
+| Send (queue) | `POST /sessions/{id}/prompt` `{requestId,text,queue:true}` | The reader's own choice to wait instead of steering: the bridge persists the message in this session's next-turn queue and sends it in order when the turn settles — even after this client has exited. The receipt answers `queued` (or `parked` with the reason), and the outbox entry stays until the message lands in the transcript. |
+| Act on the queue | `POST /sessions/{id}/queue` `{action,requestId?}` | `resume` lifts a park and lets the bridge drain in order; `pause` parks everything (text kept, nothing sent); `cancel` drops one entry. A cancel may only name an entry this client currently reads, and the bridge refuses an entry it no longer holds — that refusal is shown, never retried. A stop parks the queue and nothing resumes on its own. |
 | Reconcile a send | `GET /sessions/{id}/requests/{requestId}` | Pending outbox entries poll their receipt; terminal failures are surfaced and unknown outcomes are never inferred as delivered. |
 | Cancel turn | `POST /sessions/{id}/abort` `{turnId}` | `turnId` must match the live turn or the bridge answers “轮次已变化”. **Distinct from disconnect.** |
 | Answer a pending request | `POST /sessions/{id}/answer` | Body is derived from the request's own shape (`allow` / `value` / `cancelled` / `answers` / `planRevision`+`decision`); a decision that does not belong to that shape is refused before anything is sent. |
@@ -130,16 +137,15 @@ shapes are the ones in `windows/tests/.../fixtures/`, generated from that file.
 That is the whole surface the MVP uses. The bridge also serves `GET /setup`, `GET /watch`
 (a long poll this client does not need — it polls `revision` itself), `GET /models`,
 `POST /sessions` (create), `GET /sessions/{id}/subagents/{id}`,
-`POST /sessions/{id}/subagents/{id}/stop`, and the actions `queue`, `model`, `permission`,
+`POST /sessions/{id}/subagents/{id}/stop`, and the actions `model`, `permission`,
 `thinking`, `command`, `archive` and `delete`. This client deliberately calls none of them,
 so it carries no route builders or decoders for them.
 
 **Payload members this client does not model are ignored, not rejected.** `System.Text.Json`
 skips unknown members, so a v20 bridge passes the version gate while these stay invisible to
-the UI: `stalled`/`stalledSince` (a silent ACP runtime, v16), `queued`/`queuePaused` and the
-snapshot's `queue[]` (the next-turn queue, v18), `commands[]`/`commandResult` (runtime slash
-commands, v19), and the snapshot's `subagents[]`. “Known gaps” says what that costs the
-reader.
+the UI: `stalled`/`stalledSince` (a silent ACP runtime, v16), `commands[]`/`commandResult`
+(runtime slash commands, v19), and the snapshot's `subagents[]`. “Known gaps” says what that
+costs the reader.
 
 **Auth.** `Authorization: Bearer <token>` on every request. The bridge compares it in
 constant time (`hmac.compare_digest`) and answers **401** otherwise. The client treats 401
@@ -172,6 +178,16 @@ resume for a Claude plan review. The row keeps what the reader typed across poll
 second answer for the same request while one is in flight is refused, an offline client
 refuses rather than queueing, and a refusal from the bridge is shown rather than retried.
 Nothing is ever approved or denied without a click.
+
+**Next-turn queue.** `snapshot.queue[]` (`{id,text,queuedAt,state}`) plus `queuePaused` are
+the bridge's own queue (v18); `summary().queued`/`queuePaused` are read for the sidebar. The
+queue belongs to the bridge, not to this client: it survives the client that queued it, and
+every client reading the session sees the same entries. This client only reads it — a parked
+queue stays parked, a stop parks it, and a message that fails to start parks it at the front
+and pauses it, so a failure is never retried in a loop. **排队发送** posts `prompt` with
+`queue:true` (only offered while a turn runs, because that is the only time the bridge queues
+instead of starting a turn); **恢复队列** / **暂停队列** / **取消这条** post the one action the
+reader chose. An offline client refuses instead of holding a queue decision for later.
 
 ---
 
@@ -251,7 +267,7 @@ dotnet test tests/Perch.App.Tests/Perch.App.Tests.csproj -c Release
 On a real Windows 10/11 x64 machine with a reachable Linux dev host that has a running
 bridge:
 
-`windows/scripts/acceptance.py` drives the ten steps below in order, asks for a verdict per
+`windows/scripts/acceptance.py` drives the eleven steps below in order, asks for a verdict per
 step, and writes a record to `windows/acceptance/<date>.md` from
 `windows/acceptance/RECORD-TEMPLATE.md`. It first runs two pre-flight checks: the client
 and bridge protocol constants must agree, and the WPF lifecycle tests must pass. A step
@@ -299,24 +315,32 @@ python windows/scripts/acceptance.py --operator "your name"
    reconnect without crashing or leaking the token.
 10. **Token file ACL.** Point at a token file readable by `Users`: it must be refused. Point
     at one readable only by you: it loads.
+11. **Queue.** With a turn running, send a message with **排队发送**: it must appear in the
+    queue panel and wait — it must not steer the live turn. Click **取消回合**: the queue
+    must park (text kept, nothing sent) and stay parked until you click **恢复队列**. Open
+    the same session from a second client: it must show the same entries. Click **取消这条**
+    on one entry: only that message may leave the queue. Queue a message while offline: it
+    must be refused rather than held.
 
 ---
 
 ## Known gaps / limitations
 
 - **No session creation, model or effort switch, permission-mode change, slash command,
-  next-turn queue, archive, delete, subagents, or attachments** — the bridge serves all of
-  them (`POST /sessions`, `…/model`, `…/thinking`, `…/permission`, `…/command`, `…/queue`,
+  archive, delete, subagents, or attachments** — the bridge serves all of
+  them (`POST /sessions`, `…/model`, `…/thinking`, `…/permission`, `…/command`,
   `…/archive`, `…/delete`, `…/subagents/{id}/stop`, and attachments on `prompt`); this MVP
   intentionally surfaces none of them.
+- **The queue is the bridge's; this client only reads it and nudges it.** Entries go out in
+  the order the bridge holds them — there is no reordering here. **取消这条** only works for
+  an entry this client currently reads (another client may have dropped or drained it), and
+  a refusal from the bridge is shown rather than retried. Queued attachments are not shown,
+  only the text: the bridge never sends the stored paths.
 - **A stalled runtime looks merely busy.** The bridge reports a silent ACP runtime as
   `stalled`/`stalledSince` (v16) and bumps the revision so a poller notices; this client
   decodes neither field, so such a session shows no sign of it. **取消回合** still stops it —
   the bridge settles a stalled turn locally — as long as the held `turnId` still matches, as
   for any abort.
-- **A parked next-turn queue is invisible and unmanaged.** `queued`/`queuePaused`/`queue[]`
-  (v18) are not decoded and `POST …/queue` is never called, so messages waiting behind a
-  paused queue show nothing here; resume or cancel them from the macOS client or the bridge.
 - **Paging backwards is manual, one page per click.** **加载更早的记录** appears only while
   `history.start > 0`; there is no infinite scroll and no page-size control, and the
   transcript holds every page it has read (the bridge caps a single older page at 500

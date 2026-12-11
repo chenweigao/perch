@@ -1,0 +1,61 @@
+{
+  "id": "ses-queue",
+  "provider": "codex",
+  "title": "排队会话",
+  "cwd": "/home/developer/repo",
+  "model": "gpt-5-codex",
+  "thinking": "medium",
+  "permissionMode": "workspace-ask",
+  "busy": true,
+  "archived": false,
+  "updated": 1760000000.0,
+  "revision": 3,
+  "completed": 0,
+  "messages": [
+    {
+      "id": "req-queue-turn",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "先跑这个"
+        }
+      ],
+      "created_at": ""
+    }
+  ],
+  "interactions": [],
+  "error": null,
+  "codexHome": "/home/developer/.codex",
+  "context": null,
+  "commands": [
+    {
+      "name": "compact",
+      "description": "压缩上下文，腾出模型上下文窗口",
+      "runnable": true
+    }
+  ],
+  "resume": "native-thread-1",
+  "turnId": "turn-3",
+  "turnState": "running",
+  "queue": [
+    {
+      "id": "req-queue-1",
+      "text": "排队消息：中文 🚀 & \"引号\"",
+      "queuedAt": 1760000000.0,
+      "state": "parked"
+    }
+  ],
+  "queuePaused": true,
+  "permission": {
+    "selected": "workspace-ask",
+    "options": [
+      "read-only",
+      "workspace-ask",
+      "workspace-auto",
+      "full-access"
+    ],
+    "scope": "new-session"
+  },
+  "subagents": []
+}

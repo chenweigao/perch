@@ -65,6 +65,37 @@ public sealed class SessionRow : Observable
         : "就绪";
 }
 
+/// One message waiting in the bridge's own next-turn queue. The row only shows what the
+/// bridge holds; dropping it is the reader's own decision and nothing acts on its own.
+public sealed class QueuedRow : Observable
+{
+    private string _text = string.Empty;
+    private bool _isParked;
+
+    public QueuedRow(QueuedMessage message)
+    {
+        Id = message.Id;
+        Update(message);
+    }
+
+    public string Id { get; }
+
+    public string Text { get => _text; private set => Set(ref _text, value); }
+    public bool IsParked { get => _isParked; private set => Set(ref _isParked, value); }
+
+    /// What the bridge will do with it: nothing is sent while the queue is parked.
+    public string StateText => IsParked
+        ? "已暂停：保留文本，恢复队列后按序发送"
+        : "排队中：当前回合结束后按序发送";
+
+    public void Update(QueuedMessage message)
+    {
+        Text = message.Text;
+        IsParked = message.IsParked;
+        OnPropertyChanged(nameof(StateText));
+    }
+}
+
 /// One projected message block rendered as a chat row.
 public sealed class MessageRow
 {

@@ -1,0 +1,40 @@
+{
+  "sessions": [
+    {
+      "id": "ses-queue",
+      "provider": "codex",
+      "title": "排队会话",
+      "cwd": "/home/developer/repo",
+      "busy": true,
+      "archived": false,
+      "updated": 1760000000.0,
+      "revision": 2,
+      "completed": 0,
+      "model": "gpt-5-codex",
+      "error": null,
+      "pending": 0,
+      "cancelled": false,
+      "queued": 1,
+      "queuePaused": false,
+      "thinking": "medium",
+      "context": null,
+      "permission": {
+        "selected": "workspace-ask",
+        "options": [
+          "read-only",
+          "workspace-ask",
+          "workspace-auto",
+          "full-access"
+        ],
+        "scope": "new-session"
+      },
+      "turnId": "turn-3",
+      "turnState": "running",
+      "stalled": false,
+      "stalledSince": null,
+      "steer": true,
+      "runningSubagents": 0,
+      "qoderRequestedModel": null
+    }
+  ]
+}
