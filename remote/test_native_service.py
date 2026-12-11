@@ -645,11 +645,95 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn('[附件: notes.txt]',s.state['messages'][0]['content'][0]['text'])
         self.assertEqual(s.state['title'],'[附件: notes.txt]')
     def test_attachments_rejected_for_other_providers(self):
-        s=self.session('qoder')
+        for provider in ('qoder','dsh'):
+            s=self.session(provider)
+            s.process=type('Process',(),{'poll':lambda self:None})()
+            with self.assertRaises(ValueError):
+                s.prompt({'text':'hi','requestId':provider+'-attachment','attachments':[
+                    {'name':'a.png','mediaType':'image/png','data':base64.b64encode(b'x').decode()}]})
+    def omp_prompt(self, body):
+        s=self.session('omp')
+        sent=[]; s.send=lambda value:sent.append(value)
+        s.process=type('Process',(),{'poll':lambda self:None})()
+        return s, sent, s.prompt(body)
+    def test_omp_prompt_sends_images_as_blocks_and_notes_other_files(self):
+        image=base64.b64encode(b'png-bytes').decode()
+        s,sent,receipt=self.omp_prompt({'text':'描述这张图','requestId':'omp-attachment','attachments':[
+            {'name':'shot.png','mediaType':'image/png','data':image},
+            {'name':'notes.txt','mediaType':'text/plain','data':base64.b64encode(b'notes').decode()}]})
+        message=sent[-1]
+        self.assertEqual(message['type'],'prompt')
+        # OMP knows no attachment field: images ride the command, the rest is a path.
+        self.assertNotIn('attachments',message)
+        self.assertEqual(message['images'],[{'type':'image','mimeType':'image/png','data':image}])
+        self.assertTrue(message['message'].startswith('描述这张图'))
+        self.assertNotIn('shot.png',message['message'])
+        note=[line for line in message['message'].splitlines() if 'notes.txt' in line]
+        self.assertEqual(len(note),1)
+        path=note[0].split(' is saved at ')[1].split(';')[0]
+        self.assertEqual(pathlib.Path(path).read_bytes(),b'notes')
+        # The runtime's echo is bound to this request by the text that was sent.
+        self.assertEqual(receipt['text'],message['message'])
+        # The same requestId replays the receipt without resending.
+        again=s.prompt({'text':'描述这张图','requestId':'omp-attachment','attachments':[
+            {'name':'shot.png','mediaType':'image/png','data':image},
+            {'name':'notes.txt','mediaType':'text/plain','data':base64.b64encode(b'notes').decode()}]})
+        self.assertEqual(again,receipt)
+        self.assertEqual(len([m for m in sent if m.get('id')=='omp-attachment']),1)
+        with self.assertRaises(ValueError):
+            s.prompt({'text':'别的','requestId':'omp-attachment'})
+        # The echo carries the sent text and an image block, which history keeps
+        # readable; the path note alone would not have bound to this request.
+        s.event({'type':'message_end','message':{'role':'user','timestamp':7,'content':[
+            {'type':'text','text':message['message']},
+            {'type':'image','mimeType':'image/png','data':image}]}})
+        self.assertEqual(s.state['messages'][0]['id'],'omp-attachment')
+        self.assertEqual([p['text'] for p in s.state['messages'][0]['content']],[message['message'],'[图片]'])
+    def test_omp_prompt_allows_attachment_only_message(self):
+        image=base64.b64encode(b'png-bytes').decode()
+        s,sent,_=self.omp_prompt({'text':'','requestId':'omp-image-only','attachments':[
+            {'name':'shot.png','mediaType':'image/png','data':image}]})
+        self.assertEqual(sent[-1]['message'],'')
+        self.assertEqual(sent[-1]['images'],[{'type':'image','mimeType':'image/png','data':image}])
+    def test_omp_chunked_echo_of_an_image_prompt_reassembles_into_history(self):
+        # A large echo comes back as rpc_chunk frames; it must still bind to the
+        # request and keep the readable image marker.
+        image=base64.b64encode(b'png-bytes').decode()
+        s,sent,_=self.omp_prompt({'text':'描述这张图','requestId':'omp-chunked','attachments':[
+            {'name':'shot.png','mediaType':'image/png','data':image}]})
+        echo={'type':'message_end','message':{'role':'user','timestamp':9,'content':[
+            {'type':'text','text':sent[-1]['message']},
+            {'type':'image','mimeType':'image/png','data':image}]}}
+        raw=json.dumps(echo,ensure_ascii=False).encode(); half=len(raw)//2
+        frames=[{'type':'rpc_chunk','chunkId':'rpc-1','index':i,'count':2,'byteLength':len(raw),
+                 'data':base64.b64encode(part).decode()} for i,part in enumerate((raw[:half],raw[half:]))]
+        s.state['busy']=False
+        s.process.stdout=[json.dumps(frame)+'\n' for frame in frames]
+        s.read()
+        self.assertEqual(s.state['messages'][0]['id'],'omp-chunked')
+        self.assertEqual([p['text'] for p in s.state['messages'][0]['content']],['描述这张图','[图片]'])
+    def test_omp_prompt_sends_every_image_whole_regardless_of_size(self):
+        # omp reads a command line whole (a 65MB command of five 10MB images was
+        # accepted), so a large image is never truncated or swapped for a note.
+        big=base64.b64encode(b'x'*3000000).decode()
+        small=base64.b64encode(b'y'*200).decode()
+        s,sent,_=self.omp_prompt({'text':'看图','requestId':'omp-oversize','attachments':[
+            {'name':'big.png','mediaType':'image/png','data':big},
+            {'name':'small.png','mediaType':'image/png','data':small}]})
+        message=sent[-1]
+        self.assertEqual(message['images'],[{'type':'image','mimeType':'image/png','data':big},
+                                          {'type':'image','mimeType':'image/png','data':small}])
+        self.assertEqual(message['message'],'看图')
+        self.assertEqual(len(base64.b64decode(message['images'][0]['data'])),3000000)
+    def test_attachment_limits_are_unchanged_for_omp(self):
+        s=self.session('omp')
         s.process=type('Process',(),{'poll':lambda self:None})()
         with self.assertRaises(ValueError):
-            s.prompt({'text':'hi','requestId':'qoder-attachment','attachments':[
-                {'name':'a.png','mediaType':'image/png','data':base64.b64encode(b'x').decode()}]})
+            s.prompt({'text':'hi','requestId':'omp-many','attachments':[
+                {'name':'a%d.png'%i,'mediaType':'image/png','data':base64.b64encode(b'x').decode()} for i in range(6)]})
+        with self.assertRaises(ValueError):
+            s.prompt({'text':'hi','requestId':'omp-big','attachments':[
+                {'name':'big.bin','mediaType':'application/octet-stream','data':base64.b64encode(b'x'*10485761).decode()}]})
     def test_normalize_marks_image_blocks(self):
         message=broker.normalize({'role':'user','content':[
             {'type':'image','source':{'type':'base64','media_type':'image/png','data':'x'}}]},'img')
