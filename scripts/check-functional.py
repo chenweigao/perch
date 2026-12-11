@@ -161,6 +161,8 @@ def main():
             # Offline: compares the pins and the used surface with the verified manifest.
             ("provider-versions", [python, "scripts/check-provider-versions.py"], 60),
             ("provider-version-tests", [python, "-m", "unittest", "discover", "-s", "Tests/ProviderVersions"], 60),
+            ("release-notes", [python, "scripts/check-release-notes.py"], 60),
+            ("release-notes-tests", [python, "-m", "unittest", "discover", "-s", "Tests/ReleaseNotes"], 60),
             ("radius", [python, "scripts/check-radius-tokens.py"], 60),
             ("colors", [python, "scripts/check-color-tokens.py"], 60),
             ("fonts", [python, "scripts/check-font-tokens.py"], 60),
