@@ -841,6 +841,7 @@
 "正在更新模型设置…" = "Updating model settings…";
 "任务运行中，完成或停止后可修改。" = "Settings can be changed after the running task finishes or stops.";
 "此 Agent 暂不支持模型与思考设置。" = "This agent does not currently expose model or thinking settings.";
+"None" = "None";
 "Off" = "Off";
 "Minimal" = "Minimal";
 "Low" = "Low";
@@ -848,6 +849,7 @@
 "High" = "High";
 "Extra high" = "Extra high";
 "Max" = "Max";
+"On" = "On";
 "Ultra" = "Ultra";
 "Auto" = "Auto";
 

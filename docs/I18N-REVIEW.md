@@ -10,7 +10,11 @@ The two resource tables now have identical key sets; the checker rejects duplica
 
 Scope was first the sidebar, its settings/sheets, related header and app commands. Since 2026-10-15 it covers the whole app: transcript and tool cards, find bar, composer and queue, file panel, dashboard batch actions, connection and archive messages, and the Core strings they show. Acceptance fixtures stay monolingual. Agent-provided content is never translated.
 
-`check-localization.py` now scans every app and Core source. Chinese literals need an English entry, and English text in a lookup position needs a Chinese translation. Lines that hold data rather than UI text (agent-output patterns, protocol values, example placeholders) carry `// l10n-ignore`. The checker cannot see labels built as `String` and shown verbatim (`Text(string)`, `.help(string)`), so those are fixed in review: pass `L(…)` or a `LocalizedStringKey`. Labels written in English keep their English text as the key, so preview apps without lproj still read the same text.
+`check-localization.py` now scans every app and Core source. Chinese literals need an English entry, and English text in a lookup position needs a Chinese translation. Lines that hold data rather than UI text (agent-output patterns, protocol values, example placeholders) carry `// l10n-ignore`.
+
+Since 2026-12-11 the checker also tells a looked-up literal from a carried one. A literal is looked up inside the arguments of `Text`, `L`, `.help`, `accessibilityLabel` and the other lookup calls (`verbatim:` excepted), inside an argument whose declared parameter type is a lookup type, inside a declaration or function body typed with one, and in a `stateMessage` assignment. Every other use of a table key as a plain `String` has to say what it is: `// l10n-key` when the value is a key that the place showing it looks up, `// l10n-ignore` when the line holds data. An unmarked one fails the check, so labels built as `String` and shown verbatim (`Text(string)`, `.help(string)`) no longer depend on review alone. Labels written in English keep their English text as the key, so preview apps without lproj still read the same text.
+
+That pass fixed the misses it exposed: thinking-effort names, the native Agent header in the sidebar and the search error line now follow the UI language. It reads source positions rather than runtime values, so review still covers strings assembled from non-literal parts, agent-provided content, and properties shown verbatim without a literal at their definition.
 
 ## Checks
 

@@ -787,7 +787,7 @@ private struct ConnectionControls: View {
                                         Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
                                             .rotationEffect(.degrees(expanded ? 90 : 0)).frame(width: 18, height: 24)
                                     }.buttonStyle(.plain).accessibilityLabel(expanded ? "收起原生 Agent 配置" : "展开原生 Agent 配置")
-                                    agentStatus("原生 Agent · \(providers.count)",
+                                    agentStatus(L("原生 Agent · \(providers.count)"),
                                                 online: native.online, error: bridgeUpdateError ?? native.error,
                                                 needsBridgeUpdate: native.needsBridgeUpdate, updating: bridgeUpdating,
                                                 transition: native.bridgeTransition,

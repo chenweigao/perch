@@ -433,7 +433,7 @@ struct TaskSessionOverviewSection: View {
     }
 
     private func copyOverview(_ overview: SessionOverview) {
-        var blocks = ["\(L("目标"))：\(overview.goal)"]
+        var blocks = ["\(L("目标"))：\(overview.goal)"]  // l10n-ignore
         if !overview.blockers.isEmpty {
             blocks.append(L("阻塞") + "\n" + overview.blockers.map { "- " + $0 }.joined(separator: "\n"))
         }

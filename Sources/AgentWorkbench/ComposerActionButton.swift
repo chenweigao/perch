@@ -12,7 +12,7 @@ struct ComposerActionButton: View {
     /// False while disconnected or waiting for the user, even if the turn is open.
     var showsActivity = true
     /// A localization key ("Queue", "Steer", "Run command").
-    var queuedSendTitle = "Queue"
+    var queuedSendTitle = "Queue"  // l10n-ignore
     let onSend: () -> Void
     let onStop: () -> Void
     var onQueue: (() -> Void)? = nil
@@ -30,8 +30,8 @@ struct ComposerActionButton: View {
     /// The hint does what Return does; its tooltip names that key and ⌘Return.
     private var queuedSendHelp: String {
         switch queuedSendTitle {
-        case "Steer": return onQueue == nil ? L("回车引导当前轮") : L("回车引导当前轮 · ⌘回车排到下一轮")
-        case "Run command": return L("回车执行命令")
+        case "Steer": return onQueue == nil ? L("回车引导当前轮") : L("回车引导当前轮 · ⌘回车排到下一轮")  // l10n-ignore
+        case "Run command": return L("回车执行命令")  // l10n-ignore
         default: return L("回车排到下一轮发送")
         }
     }

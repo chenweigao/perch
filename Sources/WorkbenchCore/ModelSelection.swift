@@ -6,19 +6,22 @@ import Foundation
 public enum ThinkingLevel: String, CaseIterable, Codable, Sendable, Equatable {
     case off, minimal, low, medium, high, xhigh, max, ultra, auto, none, on
 
+    /// The level's name in the UI language. Every display site shows this
+    /// verbatim (`Text(verbatim:)`, an accessibility value), so the lookup
+    /// happens here rather than at each of them.
     public var label: String {
         switch self {
-        case .none: return "None"
-        case .off: return "Off"
-        case .on: return "On"
-        case .minimal: return "Minimal"
-        case .low: return "Low"
-        case .medium: return "Medium"
-        case .high: return "High"
-        case .xhigh: return "Extra high"
-        case .max: return "Max"
-        case .ultra: return "Ultra"
-        case .auto: return "Auto"
+        case .none: return L(key: "None")
+        case .off: return L(key: "Off")
+        case .on: return L(key: "On")
+        case .minimal: return L(key: "Minimal")
+        case .low: return L(key: "Low")
+        case .medium: return L(key: "Medium")
+        case .high: return L(key: "High")
+        case .xhigh: return L(key: "Extra high")
+        case .max: return L(key: "Max")
+        case .ultra: return L(key: "Ultra")
+        case .auto: return L(key: "Auto")
         }
     }
     public static func parse(_ value: String?) -> ThinkingLevel? {
