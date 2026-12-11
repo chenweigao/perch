@@ -68,7 +68,7 @@ public enum RemoteSetup {
 
     /// The bridge protocol this build speaks. It must match SERVICE_VERSION in
     /// remote/native-agent-service.py; scripts/check-version.py enforces that.
-    public static let bridgeServiceVersion = 20
+    public static let bridgeServiceVersion = 21
 
     /// Whether a bridge still serving an older protocol keeps every request this
     /// build may send meaningful while its replacement waits for a safe window.
@@ -77,14 +77,17 @@ public enum RemoteSetup {
     /// v15 waits to add agy, v15 while v16 waits to report silent ACP runtimes,
     /// v16 while v17 waits to record requests that died with their runtime, v17
     /// while v18 waits to queue a message for the next turn on the bridge, v18
-    /// while v19 waits to mark which advertised commands Perch can run, and v19
-    /// while v20 waits to switch a Claude session's model and effort; earlier
-    /// gaps stay gated.
+    /// while v19 waits to mark which advertised commands Perch can run, v19
+    /// while v20 waits to switch a Claude session's model and effort, and v20
+    /// while v21 waits to run the omp executable this Mac selected (a v20 bridge
+    /// still starts the omp it finds on PATH, which the local launcher puts
+    /// first); earlier gaps stay gated.
     public static func bridgeTransitionCompatible(serving: Int, expected: Int = bridgeServiceVersion) -> Bool {
         serving == expected || ((serving == 12 || serving == 13) && (expected == 13 || expected == 14))
             || (serving == 14 && expected == 15) || (serving == 15 && expected == 16)
             || (serving == 16 && expected == 17) || (serving == 17 && expected == 18)
             || (serving == 18 && expected == 19) || (serving == 19 && expected == 20)
+            || (serving == 20 && expected == 21)
     }
 
     public static func sshAliases(_ config: String) -> [String] {

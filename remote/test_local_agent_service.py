@@ -60,6 +60,37 @@ class LocalAgentServiceTests(unittest.TestCase):
             self.assertNotIn('PERCH_LOCAL_CODEX', env)
             self.assertNotIn('PERCH_LOCAL_AGY', env)
 
+    def test_omp_override_is_exported_and_cleared(self):
+        with tempfile.TemporaryDirectory() as root:
+            omp = self.make_binary(root, 'omp')
+            env = service.build_bridge_environment(
+                omp_binary=omp,
+                base_env={'PATH': '/usr/bin:/bin', 'PERCH_LOCAL_KIMI': '/stale/kimi'},
+                home=root,
+            )
+            self.assertEqual(env['PERCH_LOCAL_OMP'], omp)
+            self.assertNotIn('PERCH_LOCAL_KIMI', env)
+            # The selected executable's folder leads PATH, so a bridge that has not
+            # learned the selection yet still starts the omp the reader chose.
+            self.assertEqual(env['PATH'].split(os.pathsep)[:2], [str(pathlib.Path(omp).parent), '/usr/bin'])
+            cleared = service.build_bridge_environment(
+                kimi_binary=self.make_binary(root, 'kimi'),
+                base_env={'PATH': '/usr/bin', 'PERCH_LOCAL_OMP': '/stale/omp'},
+                home=root,
+            )
+            self.assertNotIn('PERCH_LOCAL_OMP', cleared)
+
+    def test_main_starts_the_bridge_with_the_selected_omp(self):
+        with tempfile.TemporaryDirectory() as root:
+            omp = self.make_binary(root, 'omp')
+            with patch.object(sys, 'argv', ['local-agent-service.py', '--agent', 'omp', '--binary', omp]), \
+                 patch.object(service.os, 'execv') as execv, \
+                 patch.dict(service.os.environ, {'PATH': '/usr/bin'}, clear=True):
+                service.main()
+                self.assertEqual(service.os.environ['PERCH_LOCAL_OMP'], omp)
+                execv.assert_called_once_with(sys.executable, [sys.executable,
+                    str(SCRIPT.with_name('native-agent-service.py')), '--ensure'])
+
     def test_missing_or_relative_executable_is_rejected(self):
         for invalid in ('', 'kimi', '/nonexistent/kimi'):
             with self.assertRaisesRegex(RuntimeError, 'unavailable'):

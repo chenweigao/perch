@@ -5,8 +5,8 @@ installation paths and the inherited PATH with a bounded `--version` probe.
 Use **Choose path** for an installation outside those paths. A successful probe
 establishes CLI availability, not credentials or successful model inference.
 
-Kimi, Codex and Antigravity can be connected and used in an existing Mac project directory.
-OMP, Claude Code, Qoder and dsh are detected but do not yet offer local execution.
+Kimi, Codex, Antigravity and OMP can be connected and used in an existing Mac project directory.
+Claude Code, Qoder and dsh are detected but do not yet offer local execution.
 The selected executable paths are saved with the stable local environment.
 
 - Kimi, Codex and Antigravity run through the local native agent bridge (`native-agent-service.py --ensure`),
@@ -14,6 +14,12 @@ The selected executable paths are saved with the stable local environment.
   (`kimi acp` / `agy acp`), and Codex uses its `app-server` adapter, matching remote sessions without starting
   or managing a `kimi web` HTTP server. The selected executable paths are passed via
   `PERCH_LOCAL_KIMI`, `PERCH_LOCAL_CODEX` and `PERCH_LOCAL_AGY`.
+- OMP runs through the same local bridge from bridge v21, with the selected executable passed as
+  `PERCH_LOCAL_OMP`; the bridge starts it as `omp --mode rpc-ui` with an explicit
+  `--approval-mode`, no title, and a session directory inside the local bridge state. A selected
+  executable that cannot be run is an error, never a silent fallback to another `omp` on PATH.
+  Local OMP has unit coverage for selection, launch, catalog, setup and service reuse; it has not
+  been live-tested on a real Mac yet.
 - Existing conversation, effort, approval, stop and reconnect controls are reused.
   Closing Perch disconnects the client without terminating active tasks.
 - File and Git browsing execute the existing read-only commands in the selected

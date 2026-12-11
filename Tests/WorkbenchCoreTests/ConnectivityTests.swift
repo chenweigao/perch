@@ -20,7 +20,7 @@ func checkConnectivity() throws {
     let restored = try JSONDecoder().decode(SSHHost.self, from: JSONEncoder().encode(localHost))
     precondition(restored.isLocal && restored.localAgentPaths == localHost.localAgentPaths)
     precondition(!SSHHost(name: "Remote", destination: "host").isLocal)
-    precondition(LocalAgentDiscovery.supported == [.kimi, .codex, .agy])
+    precondition(LocalAgentDiscovery.supported == [.kimi, .codex, .omp, .agy])
     precondition(LocalAgentDiscovery.executableName(.agy) == "agy")
     precondition(LocalAgentDiscovery.executableName(.qoder) == "qoderclicn")
 

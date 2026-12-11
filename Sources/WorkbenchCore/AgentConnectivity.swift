@@ -43,7 +43,7 @@ public enum DiscoveryState: Equatable, Sendable {
 /// string concatenation.
 public enum LocalAgentDiscovery {
     public static let agents: [SessionKind] = [.kimi, .codex, .omp, .claude, .qoder, .qoderintl, .dsh, .agy]
-    public static let supported: [SessionKind] = [.kimi, .codex, .agy]
+    public static let supported: [SessionKind] = [.kimi, .codex, .omp, .agy]
     public static func executableName(_ kind: SessionKind) -> String {
         kind == .qoder ? "qoderclicn" : kind == .qoderintl ? "qodercli" : kind.rawValue
     }
