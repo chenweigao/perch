@@ -12,10 +12,17 @@ public enum OutboxState
     Submitting,
     /// The bridge accepted the prompt/steer.
     Accepted,
+    /// Waiting in the bridge's own next-turn queue: the message is persisted remotely
+    /// and goes out in order when the turn settles — or stays parked until an explicit
+    /// resume. It is not delivered yet.
+    Queued,
     /// The runtime is running the turn this message belongs to.
     Running,
     /// Delivered: the message is visible in the transcript, or a terminal receipt confirms it.
     Delivered,
+    /// Dropped from the bridge's queue by the reader. It will never be sent, so it
+    /// leaves the outbox instead of waiting for a transcript echo that cannot come.
+    Cancelled,
     /// The bridge refused it; the draft can be restored.
     Failed,
     /// Sent but the outcome is unknown (e.g. a reconnect); do not auto-resend.
@@ -52,6 +59,14 @@ public sealed class Outbox
     }
 
     public OutboxEntry? Find(string requestId) => _byRequest.TryGetValue(requestId, out var entry) ? entry : null;
+
+    /// Drops one entry by requestId whatever its state. Used for a message the reader
+    /// cancelled from the bridge's queue: it is neither delivered nor retryable.
+    public void Remove(string requestId)
+    {
+        if (!_byRequest.Remove(requestId)) return;
+        _order.Remove(requestId);
+    }
 
     public void SetState(string requestId, OutboxState state, string? error = null, string? turnId = null)
     {

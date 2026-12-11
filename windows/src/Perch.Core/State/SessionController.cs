@@ -11,6 +11,17 @@ public enum ConnectionState
     Faulted,
 }
 
+/// What the reader may ask the bridge to do with its own next-turn queue. Nothing here
+/// sends a waiting message by itself: `Resume` lifts a park and lets the bridge drain in
+/// order, `Pause` parks everything, and `Cancel` drops one message that has not been
+/// handed to a runtime yet.
+public enum QueueAction
+{
+    Resume,
+    Pause,
+    Cancel,
+}
+
 /// Raised on any change the UI should reflect. The controller mutates state on the
 /// caller's thread; the WPF layer marshals these to the dispatcher.
 public interface ISessionObserver
@@ -98,6 +109,13 @@ public sealed class SessionController
     /// request is answered only by AnswerAsync, and only with the reader's own decision.
     public IReadOnlyList<BridgeInteraction> PendingInteractions =>
         Snapshot?.InteractionsOrEmpty ?? Array.Empty<BridgeInteraction>();
+
+    /// The bridge's own next-turn queue for the selected session. Polling only reads it:
+    /// a parked queue stays parked, and nothing is sent, resumed or cancelled until the
+    /// reader asks through QueueActionAsync.
+    public IReadOnlyList<QueuedMessage> QueuedMessages => Snapshot?.QueueOrEmpty ?? Array.Empty<QueuedMessage>();
+
+    public bool QueuePaused => Snapshot?.QueuePaused == true;
 
     public bool IsOnline => ConnectionState == ConnectionState.Online;
     public SessionSummary? SelectedSession => SelectedId is { } id ? Sessions.FirstOrDefault(s => s.Id == id) : null;
@@ -354,7 +372,13 @@ public sealed class SessionController
 
     /// Sends a message to the selected session: a prompt when idle, a steer when a turn
     /// is running (Codex supports running guidance). Returns the request id.
-    public async Task<string> SendAsync(string text, CancellationToken cancellationToken)
+    ///
+    /// `queue` is the reader's own choice to wait instead of steering: the bridge then
+    /// persists the message in this session's next-turn queue and sends it in order when
+    /// the turn settles — even if this client has exited by then. The receipt says so
+    /// (`status: queued` / `parked`), and the outbox entry stays until the message lands
+    /// in the transcript.
+    public async Task<string> SendAsync(string text, CancellationToken cancellationToken, bool queue = false)
     {
         if (!IsOnline) throw new PerchException("尚未连接到桥接服务。");
         var id = SelectedId ?? throw new PerchException("请先选择一个会话。");
@@ -364,8 +388,9 @@ public sealed class SessionController
         // Steer only when a turn is live AND the session declares running guidance
         // (summary().steer — true for codex/omp). Otherwise send as a prompt; the bridge
         // refuses a prompt into a busy turn, and that refusal surfaces to the user.
+        // Queueing replaces both: the reader asked for the message to wait.
         var busy = session?.Busy == true || Snapshot?.Busy == true;
-        var useSteer = busy && session?.Steer == true;
+        var useSteer = !queue && busy && session?.Steer == true;
         var requestId = NewRequestId();
         var entry = _outbox.Enqueue(requestId, id, text, useSteer);
         entry.State = OutboxState.Sending;
@@ -378,7 +403,7 @@ public sealed class SessionController
         {
             receipt = useSteer
                 ? await _client.SteerAsync(id, requestId, text, cancellationToken).ConfigureAwait(false)
-                : await _client.PromptAsync(id, requestId, text, cancellationToken).ConfigureAwait(false);
+                : await _client.PromptAsync(id, requestId, text, queue, cancellationToken).ConfigureAwait(false);
         }
         catch (BridgeException ex)
         {
@@ -400,6 +425,50 @@ public sealed class SessionController
         return requestId;
     }
 
+    /// Asks the bridge to resume, pause or cancel one entry of this session's next-turn
+    /// queue. The queue belongs to the bridge, not to this client, so nothing here is
+    /// implicit: an offline client refuses instead of holding a decision for later, a
+    /// cancel may only name an entry this client currently reads (another client may
+    /// have dropped or drained it since), and a refusal from the bridge is surfaced
+    /// rather than retried. Nothing is sent by `Resume` itself — the bridge drains in
+    /// order, and only when no turn is running.
+    public async Task QueueActionAsync(QueueAction action, string? requestId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsOnline) throw new PerchException("尚未连接到桥接服务；队列未改动，请连接后重试。");
+        var id = SelectedId ?? throw new PerchException("请先选择一个会话。");
+        var wire = action switch
+        {
+            QueueAction.Resume => "resume",
+            QueueAction.Pause => "pause",
+            QueueAction.Cancel => "cancel",
+            _ => throw new PerchException("未知的队列操作。"),
+        };
+        if (action == QueueAction.Cancel)
+        {
+            if (string.IsNullOrEmpty(requestId))
+                throw new PerchException("请先选择要取消的排队消息。");
+            // Only an entry this client is looking at may be cancelled: the queue is
+            // shared, and a blind cancel would drop a message the reader cannot see.
+            if (!QueuedMessages.Any(q => string.Equals(q.Id, requestId, StringComparison.Ordinal)))
+                throw new PerchException("该消息已不在排队中，请同步会话后重试。");
+        }
+        try
+        {
+            await _client.QueueActionAsync(id, wire, requestId, reason: null, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (BridgeException ex)
+        {
+            // "该消息不在排队中" means another client or the drain already moved it;
+            // surface it, do not retry, and let the next poll show the real queue.
+            _observer.OnError(ex.Message);
+            throw;
+        }
+        // The queue lives on the bridge; the next poll shows what actually changed.
+        _observer.OnTranscriptChanged();
+    }
+
     private void ApplyReceipt(OutboxEntry entry, RequestReceipt receipt)
     {
         entry.TurnId = receipt.ActiveTurnId;
@@ -408,13 +477,20 @@ public sealed class SessionController
             "submitting" or "submitted" => OutboxState.Submitting,
             "accepted" => OutboxState.Accepted,
             "running" => OutboxState.Running,
+            // Waiting in the bridge's next-turn queue, or parked there: delivered is not
+            // claimed, and the entry leaves the outbox only when the message lands.
+            "queued" or "parked" => OutboxState.Queued,
+            "cancelled" => OutboxState.Cancelled,
             "consumed" => OutboxState.Delivered,
             "completed" or "stopped" => OutboxState.Delivered,
             "failed" => OutboxState.Failed,
             "notFound" => OutboxState.Failed,
             _ => OutboxState.Unknown,
         };
-        if (entry.State is OutboxState.Failed or OutboxState.Unknown)
+        if (entry.State == OutboxState.Queued)
+            // A parked entry carries why the queue stopped; a waiting one clears it.
+            entry.Error = receipt.Error;
+        else if (entry.State is OutboxState.Failed or OutboxState.Unknown)
             entry.Error = receipt.Error ?? (entry.State == OutboxState.Failed ? "运行时拒绝消息" : "结果未知，请同步后核对，勿重复提交");
     }
 
@@ -426,11 +502,18 @@ public sealed class SessionController
         foreach (var entry in _outbox.Entries)
         {
             if (entry.SessionId != SelectedId) continue;
-            if (entry.State is not (OutboxState.Submitting or OutboxState.Accepted or OutboxState.Running or OutboxState.Unknown)) continue;
+            if (entry.State is not (OutboxState.Submitting or OutboxState.Accepted or OutboxState.Running
+                or OutboxState.Queued or OutboxState.Unknown)) continue;
             var previousState = entry.State;
             var previousError = entry.Error;
             var receipt = await _client.ReceiptAsync(entry.SessionId, entry.RequestId, cancellationToken).ConfigureAwait(false);
             ApplyReceipt(entry, receipt);
+            if (entry.State == OutboxState.Cancelled)
+            {
+                // The reader dropped it from the queue; nothing will ever deliver it.
+                _outbox.Remove(entry.RequestId);
+                continue;
+            }
             if (entry.State is OutboxState.Failed or OutboxState.Unknown &&
                 (entry.State != previousState || entry.Error != previousError))
                 _observer.OnError(entry.Error!);

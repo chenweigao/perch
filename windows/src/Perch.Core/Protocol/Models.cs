@@ -50,7 +50,24 @@ public sealed record SessionSummary(
     [property: JsonPropertyName("turnId")] string? TurnId,
     [property: JsonPropertyName("turnState")] string? TurnState,
     [property: JsonPropertyName("steer")] bool? Steer,
-    [property: JsonPropertyName("runningSubagents")] int? RunningSubagents);
+    [property: JsonPropertyName("runningSubagents")] int? RunningSubagents,
+    /// Messages waiting in the bridge's own next-turn queue (v18), and whether that
+    /// queue is parked. Both are read for the sidebar; the queue itself comes with the
+    /// snapshot.
+    [property: JsonPropertyName("queued")] int? Queued,
+    [property: JsonPropertyName("queuePaused")] bool? QueuePaused);
+
+/// One message waiting in the bridge's next-turn queue (`Session.queue_view()`). The
+/// bridge never sends the stored attachment paths, only the text and the entry's state:
+/// `queued` (will go out in order) or `parked` (nothing is sent until an explicit resume).
+public sealed record QueuedMessage(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("text")] string Text,
+    [property: JsonPropertyName("queuedAt")] double? QueuedAt,
+    [property: JsonPropertyName("state")] string? State)
+{
+    public bool IsParked => string.Equals(State, "parked", StringComparison.Ordinal);
+}
 
 public sealed record SessionCatalog(
     [property: JsonPropertyName("sessions")] IReadOnlyList<SessionSummary> Sessions);
@@ -118,7 +135,11 @@ public sealed record BridgeSnapshot(
     [property: JsonPropertyName("turnId")] string? TurnId,
     [property: JsonPropertyName("turnState")] string? TurnState,
     [property: JsonPropertyName("stopRequested")] bool? StopRequested,
-    [property: JsonPropertyName("cancelled")] bool? Cancelled)
+    [property: JsonPropertyName("cancelled")] bool? Cancelled,
+    /// The bridge's next-turn queue and whether it is parked. An older bridge that does
+    /// not serve them leaves both null, which reads as "no queue here".
+    [property: JsonPropertyName("queue")] IReadOnlyList<QueuedMessage>? Queue,
+    [property: JsonPropertyName("queuePaused")] bool? QueuePaused)
 {
     /// The transcript this snapshot carries. A delta snapshot holds only the changed
     /// positions, so callers must merge it into the held window before display.
@@ -126,6 +147,8 @@ public sealed record BridgeSnapshot(
 
     public IReadOnlyList<BridgeInteraction> InteractionsOrEmpty =>
         Interactions ?? Array.Empty<BridgeInteraction>();
+
+    public IReadOnlyList<QueuedMessage> QueueOrEmpty => Queue ?? Array.Empty<QueuedMessage>();
 }
 
 /// Receipt of a prompt/steer request (Session.prompt()/steer(), or a

@@ -87,6 +87,10 @@ public sealed class MainViewModel : Observable, ISessionObserver
     public ObservableCollection<MessageRow> Messages { get; } = new();
     public ObservableCollection<InteractionRow> Interactions { get; } = new();
 
+    /// The bridge's own next-turn queue for the selected session. Reading it never acts
+    /// on it: a parked queue stays parked until the reader resumes it.
+    public ObservableCollection<QueuedRow> Queued { get; } = new();
+
     private SessionRow? _selectedSession;
     private string _composer = string.Empty;
     private long _composerVersion;
@@ -116,12 +120,19 @@ public sealed class MainViewModel : Observable, ISessionObserver
             OnPropertyChanged(nameof(CanSend));
         }
     }
-    public bool IsBusy { get => _isBusy; set { Set(ref _isBusy, value); OnPropertyChanged(nameof(CanCancel)); } }
-    public bool IsSending { get => _isSending; set { Set(ref _isSending, value); OnPropertyChanged(nameof(CanSend)); } }
+    public bool IsBusy { get => _isBusy; set { Set(ref _isBusy, value); OnPropertyChanged(nameof(CanCancel)); OnPropertyChanged(nameof(CanQueueSend)); } }
+    public bool IsSending { get => _isSending; set { Set(ref _isSending, value); OnPropertyChanged(nameof(CanSend)); OnPropertyChanged(nameof(CanQueueSend)); } }
     public bool IsCancelling { get => _isCancelling; set { Set(ref _isCancelling, value); OnPropertyChanged(nameof(CanCancel)); } }
     public bool CanSend => IsOnline && SelectedSession is not null && !IsSending && !string.IsNullOrWhiteSpace(Composer);
     public bool CanCancel => IsOnline && IsBusy && !IsCancelling;
     public bool HasInteractions => Interactions.Count > 0;
+
+    /// Queueing only means something while a turn runs: the bridge holds the message
+    /// until the turn settles instead of refusing it or steering the live turn.
+    public bool CanQueueSend => IsOnline && IsBusy && SelectedSession is not null && !IsSending &&
+                                !string.IsNullOrWhiteSpace(Composer);
+    public bool HasQueue => Queued.Count > 0;
+    public bool QueuePaused { get; private set; }
 
     /// Whether the held window still has older messages the bridge can serve.
     public bool HasOlder => _controller?.Transcript?.HasOlder == true;
@@ -249,6 +260,7 @@ public sealed class MainViewModel : Observable, ISessionObserver
         Sessions.Clear();
         Messages.Clear();
         Interactions.Clear();
+        RebuildQueue(null);
         SelectedSession = null;
         OnPropertyChanged(nameof(HasInteractions));
         OnPropertyChanged(nameof(CanSend));
@@ -287,6 +299,70 @@ public sealed class MainViewModel : Observable, ISessionObserver
         finally
         {
             IsSending = false;
+        }
+    }
+
+    /// Sends the composer text as a message that waits in the bridge's own next-turn
+    /// queue instead of steering the live turn. The bridge persists it and sends it in
+    /// order when the turn settles — even after this client has exited.
+    public async Task SendQueuedAsync()
+    {
+        var controller = _controller;
+        var text = Composer;
+        if (controller is null || string.IsNullOrWhiteSpace(text) || IsSending) return;
+        var draftVersion = _composerVersion;
+        var sessionId = controller.SelectedId;
+        IsSending = true;
+        try
+        {
+            await controller.SendAsync(text, CancellationToken.None, queue: true);
+            if (ReferenceEquals(controller, _controller) && controller.SelectedId == sessionId &&
+                _composerVersion == draftVersion)
+                Composer = string.Empty;
+            StatusText = "已加入远端队列：当前回合结束后按序发送";
+        }
+        catch (PerchException ex)
+        {
+            ErrorText = ex.Message;
+        }
+        finally
+        {
+            IsSending = false;
+        }
+    }
+
+    /// Lifts a park so the bridge drains the queue in order. Nothing is sent by this call
+    /// itself, and a refusal is shown rather than retried.
+    public Task ResumeQueueAsync() => RunQueueActionAsync(QueueAction.Resume);
+
+    /// Parks every waiting message: the text is preserved and nothing is sent.
+    public Task PauseQueueAsync() => RunQueueActionAsync(QueueAction.Pause);
+
+    /// Drops one waiting message the reader is looking at. The queue belongs to the
+    /// bridge, so an entry it no longer holds is refused rather than cancelled blindly.
+    public Task CancelQueuedAsync(QueuedRow row) => RunQueueActionAsync(QueueAction.Cancel, row.Id);
+
+    private async Task RunQueueActionAsync(QueueAction action, string? requestId = null)
+    {
+        var controller = _controller;
+        if (controller is null)
+        {
+            ErrorText = "尚未连接到桥接服务；队列未改动，请连接后重试。";
+            return;
+        }
+        try
+        {
+            await controller.QueueActionAsync(action, requestId, CancellationToken.None);
+            StatusText = action switch
+            {
+                QueueAction.Resume => "已恢复队列：排队消息将按序发送",
+                QueueAction.Pause => "已暂停队列：排队消息保留，不会发送",
+                _ => "已从队列中取消该消息",
+            };
+        }
+        catch (PerchException ex)
+        {
+            ErrorText = ex.Message;
         }
     }
 
@@ -395,6 +471,7 @@ public sealed class MainViewModel : Observable, ISessionObserver
         {
             Messages.Clear();
             Interactions.Clear();
+            RebuildQueue(null);
             IsBusy = false;
             OnPropertyChanged(nameof(HasInteractions));
             RaiseHistoryGates();
@@ -486,11 +563,46 @@ public sealed class MainViewModel : Observable, ISessionObserver
             foreach (var row in next) Interactions.Add(row);
         }
         OnPropertyChanged(nameof(HasInteractions));
+        RebuildQueue(controller);
         RaiseHistoryGates();
 
         IsBusy = controller?.Snapshot?.Busy == true ||
                  (controller?.SelectedSession?.Busy ?? false);
         if (controller?.Snapshot?.Error is { } snapshotError) ErrorText = snapshotError;
+    }
+
+    /// Mirrors the bridge's queue for the selected session. Rows are kept across polls so
+    /// the panel does not flicker; a message that left the queue leaves the panel.
+    private void RebuildQueue(SessionController? controller)
+    {
+        var queued = controller?.QueuedMessages ?? Array.Empty<QueuedMessage>();
+        var existing = new Dictionary<string, QueuedRow>(StringComparer.Ordinal);
+        foreach (var row in Queued) existing.TryAdd(row.Id, row);
+        var next = new List<QueuedRow>(queued.Count);
+        foreach (var message in queued)
+        {
+            if (existing.TryGetValue(message.Id, out var row))
+            {
+                row.Update(message);
+                next.Add(row);
+            }
+            else
+            {
+                next.Add(new QueuedRow(message));
+            }
+        }
+
+        var unchanged = next.Count == Queued.Count;
+        for (var i = 0; unchanged && i < next.Count; i++) unchanged = ReferenceEquals(next[i], Queued[i]);
+        if (!unchanged)
+        {
+            Queued.Clear();
+            foreach (var row in next) Queued.Add(row);
+        }
+        QueuePaused = controller?.QueuePaused == true;
+        OnPropertyChanged(nameof(HasQueue));
+        OnPropertyChanged(nameof(QueuePaused));
+        OnPropertyChanged(nameof(CanQueueSend));
     }
 
     /// Whether an older page can be read changes with the transcript, the selection and

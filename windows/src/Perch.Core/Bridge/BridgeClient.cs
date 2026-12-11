@@ -8,7 +8,9 @@ namespace Perch.Core.Bridge;
 /// The routes of remote/native-agent-service.py this client uses. Every path segment
 /// that carries a user-influenced value (session id) is percent-encoded so a space, a
 /// Chinese character or a shell/URL metacharacter cannot break the URL or the remote
-/// side. Only the MVP capabilities are wired; models and setup stay out of this client.
+/// side. Only the MVP capabilities are wired — sessions, prompts, steering, the
+/// next-turn queue, cancel and answers; models, setup and session creation stay out of
+/// this client.
 public static class BridgeRoutes
 {
     public const string Health = "/health";
@@ -83,8 +85,16 @@ public sealed class BridgeClient
         return SnapshotResponse.Parse(body);
     }
 
-    public async Task<RequestReceipt> PromptAsync(string id, string requestId, string text, CancellationToken cancellationToken = default)
-        => await PostReceiptAsync(id, "prompt", new { requestId, text }, cancellationToken).ConfigureAwait(false);
+    /// Sends a message. `queue` asks the bridge to persist it in this session's own
+    /// next-turn queue instead of refusing it while a turn runs; the bridge sends it in
+    /// order when the turn settles, even if this client has exited by then.
+    public async Task<RequestReceipt> PromptAsync(string id, string requestId, string text, bool queue = false,
+        CancellationToken cancellationToken = default)
+    {
+        // Only the queued form carries `queue`; a plain prompt stays exactly as before.
+        object body = queue ? new { requestId, text, queue = true } : new { requestId, text };
+        return await PostReceiptAsync(id, "prompt", body, cancellationToken).ConfigureAwait(false);
+    }
 
     public async Task<RequestReceipt> SteerAsync(string id, string requestId, string text, CancellationToken cancellationToken = default)
         => await PostReceiptAsync(id, "steer", new { requestId, text }, cancellationToken).ConfigureAwait(false);
@@ -113,6 +123,23 @@ public sealed class BridgeClient
     {
         var json = await _transport.SendAsync(
             new BridgeRequest("POST", BridgeRoutes.Action(id, "answer"), body), cancellationToken)
+            .ConfigureAwait(false);
+        BridgeJson.Read<OkResult>(json);
+    }
+
+    /// Acts on the bridge's own next-turn queue: `resume`, `pause`, or `cancel` of one
+    /// waiting message. The bridge answers `{"ok":true}` and settles the queue itself —
+    /// a stop parks it, and nothing is sent until an explicit resume.
+    public async Task QueueActionAsync(string id, string action, string? requestId = null,
+        string? reason = null, CancellationToken cancellationToken = default)
+    {
+        // Null members are dropped by BridgeJson, so a resume sends `action` alone and a
+        // cancel adds the requestId of the entry the reader chose.
+        object body = requestId is null
+            ? new { action, reason }
+            : new { action, requestId, reason };
+        var json = await _transport.SendAsync(
+            new BridgeRequest("POST", BridgeRoutes.Action(id, "queue"), body), cancellationToken)
             .ConfigureAwait(false);
         BridgeJson.Read<OkResult>(json);
     }

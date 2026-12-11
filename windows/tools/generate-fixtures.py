@@ -10,7 +10,7 @@ Re-run after changing the bridge or the client's route set:
 
     python3 windows/tools/generate-fixtures.py
 """
-import importlib.util, itertools, json, pathlib, sys, tempfile, uuid
+import importlib.util, copy, itertools, json, pathlib, sys, tempfile, uuid
 from unittest.mock import patch
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -253,6 +253,42 @@ def main():
             raise AssertionError('a stale epoch must be refused')
         except ValueError as error:
             write('error-stale-epoch-older.json', {'status': 400, 'body': {'error': str(error)}})
+
+        # A busy session whose reader chooses to wait instead of steering: the bridge
+        # persists the message in its own next-turn queue, so it is delivered in order
+        # when the turn settles — even after this client has exited. It is kept out of
+        # broker.SESSIONS for the same reason as ses-long. The drain thread is stubbed so
+        # the fixtures show the waiting state rather than a turn that already started.
+        queued, _ = codex_session(broker, 'ses-queue', '排队会话', '/home/developer/repo')
+        queued.state.update(busy=True, turnId='turn-3', turnState='running')
+        queued.upsert({'role': 'user', 'content': '先跑这个'}, 'req-queue-turn')
+        queued.touch(True)
+        with patch.object(broker.Session, 'ensure_drain', lambda self: None):
+            write('queue-receipt.json', queued.prompt({'requestId': 'req-queue-1',
+                                                       'text': '排队消息：中文 🚀 & "引号"',
+                                                       'queue': True}))
+        write('session-snapshot-queue.json', queued.snapshot())
+        write('sessions-queue.json', {'sessions': [queued.summary()]})
+
+        # A stop parks the queue: the text is preserved, nothing is sent, and nothing
+        # resumes on its own. The receipt says `parked` and carries why.
+        queued.pause_queue('已停止，排队消息未发送')
+        write('session-snapshot-queue-parked.json', queued.snapshot())
+        write('queue-receipt-parked.json', copy.deepcopy(queued.state['requests']['req-queue-1']))
+
+        # Cancelling drops the entry from the queue the client reads, and the receipt
+        # settles as `cancelled` so a poll never keeps it waiting.
+        queued.queue_action({'action': 'cancel', 'requestId': 'req-queue-1'})
+        write('session-snapshot-queue-cancelled.json', queued.snapshot())
+        write('queue-receipt-cancelled.json', copy.deepcopy(queued.state['requests']['req-queue-1']))
+
+        # The bridge's own refusal for a cancel that names an entry it no longer holds:
+        # another client, or the drain, already moved it.
+        try:
+            queued.queue_action({'action': 'cancel', 'requestId': 'req-queue-1'})
+            raise AssertionError('cancelling an entry the bridge does not hold must be refused')
+        except ValueError as error:
+            write('error-queue-cancel-missing.json', {'status': 400, 'body': {'error': str(error)}})
 
     write('error-unauthorized.json', {'status': 401, 'body': {'error': 'Unauthorized'}})
     write('error-bad-request.json', {'status': 400, 'body': {'error': '轮次已变化，请重新同步'}})
