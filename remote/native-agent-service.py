@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 20
+SERVICE_VERSION = 21
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -165,7 +165,7 @@ def model_catalog():
     # CLI discovery must not hold the lock used by streaming, approvals and abort.
     with MODEL_LOCK:
         if MODELS is None:
-            out=subprocess.run(['omp','models','--json','--no-extensions'],capture_output=True,text=True,timeout=60)
+            out=subprocess.run([omp_binary(),'models','--json','--no-extensions'],capture_output=True,text=True,timeout=60)
             if out.returncode!=0: raise ValueError('读取 omp 模型列表失败：'+(out.stderr or '').strip()[:200])
             payload=json.loads(out.stdout)
             items=payload['models'] if isinstance(payload,dict) else payload
@@ -391,6 +391,17 @@ def agy_binary():
     if found: return found
     raise ValueError('未找到 agy：请安装 Antigravity CLI 或确认其在 PATH 中')
 
+def omp_binary():
+    """The omp the caller selected, or the one on PATH. A selected executable that
+    cannot be run is an error rather than a silent fallback to a different omp."""
+    local = os.environ.get('PERCH_LOCAL_OMP')
+    if local:
+        if os.path.isabs(local) and os.access(local, os.X_OK): return local
+        raise ValueError('未找到本机 omp')
+    found = shutil.which('omp')
+    if found: return found
+    raise ValueError('未找到 omp：请安装 oh-my-pi 或确认其在 PATH 中')
+
 def agy_catalog_update(config_options):
     global AGY_MODELS
     model_option = next((o for o in config_options if o.get('id') == 'model'), None)
@@ -442,6 +453,7 @@ def setup_status(provider):
         if provider == 'dsh': binary = dsh_binary()
         elif provider == 'kimi': binary = kimi_binary()
         elif provider == 'agy': binary = agy_binary()
+        elif provider == 'omp': binary = omp_binary()
         elif provider == 'codex' and os.environ.get('PERCH_LOCAL_CODEX'): binary = os.environ['PERCH_LOCAL_CODEX']
         else: binary = shutil.which({'omp':'omp', 'qoder':'qoderclicn', 'qoderintl':'qodercli', 'codex':'codex', 'claude':'claude'}[provider])
     except ValueError:
@@ -2624,7 +2636,7 @@ class Session:
         if s['provider']=='codex': self.codex_adapter.ensure(True); return
         env = None
         if s['provider'] == 'omp':
-            args = ['omp','--mode','rpc-ui','--cwd',s['cwd'],'--approval-mode',s['permissionMode'],'--no-title','--session-dir',str(ROOT/'omp-sessions')]
+            args = [omp_binary(),'--mode','rpc-ui','--cwd',s['cwd'],'--approval-mode',s['permissionMode'],'--no-title','--session-dir',str(ROOT/'omp-sessions')]
             if s.get('resume'): args += ['--resume',s['resume']]
             if s['model']: args += ['--model',s['model']]
             if s.get('thinking'): args += ['--thinking',s['thinking']]
@@ -3194,13 +3206,7 @@ class Handler(BaseHTTPRequestHandler):
                 if backfill: target.codex_adapter.backfill(backfill)
             with LOCK:
                 if self.path=='/health':
-                    result={'version':SERVICE_VERSION,'implementation':SOURCE_FINGERPRINT,'startedAt':STARTED_AT,'pid':os.getpid(),'watch':True}
-                    if os.environ.get('PERCH_LOCAL_CODEX'):
-                        result['localCodexBinary']=str(pathlib.Path(os.environ['PERCH_LOCAL_CODEX']).resolve())
-                    if os.environ.get('PERCH_LOCAL_KIMI'):
-                        result['localKimiBinary']=os.path.abspath(os.environ['PERCH_LOCAL_KIMI'])
-                    if os.environ.get('PERCH_LOCAL_AGY'):
-                        result['localAgyBinary']=os.path.abspath(os.environ['PERCH_LOCAL_AGY'])
+                    result=health_result()
                 elif self.path=='/sessions' and not post: result={'sessions':[s.summary() for s in SESSIONS.values()]}
                 elif self.path=='/sessions' and post:
                     provider=body.get('provider')
@@ -3487,6 +3493,21 @@ def active_session(session):
         session.get('turnState') in ('submitting','submitted','accepted','running') or
         isinstance(command,dict) and command.get('status')=='running')
 
+def health_result():
+    """What /health reports: this service's identity plus the local executables it
+    was started with, so a caller can tell whether a running service still matches
+    the selection it is about to make."""
+    result={'version':SERVICE_VERSION,'implementation':SOURCE_FINGERPRINT,'startedAt':STARTED_AT,'pid':os.getpid(),'watch':True}
+    if os.environ.get('PERCH_LOCAL_CODEX'):
+        result['localCodexBinary']=str(pathlib.Path(os.environ['PERCH_LOCAL_CODEX']).resolve())
+    if os.environ.get('PERCH_LOCAL_KIMI'):
+        result['localKimiBinary']=os.path.abspath(os.environ['PERCH_LOCAL_KIMI'])
+    if os.environ.get('PERCH_LOCAL_AGY'):
+        result['localAgyBinary']=os.path.abspath(os.environ['PERCH_LOCAL_AGY'])
+    if os.environ.get('PERCH_LOCAL_OMP'):
+        result['localOmpBinary']=os.path.abspath(os.environ['PERCH_LOCAL_OMP'])
+    return result
+
 def serves_current_code(health):
     """A running service counts as current only when it reports this protocol, the
     selected local agent binaries and this exact source. A service too old to report
@@ -3500,6 +3521,8 @@ def serves_current_code(health):
     if local_kimi and health.get('localKimiBinary')!=os.path.abspath(local_kimi): return False
     local_agy=os.environ.get('PERCH_LOCAL_AGY')
     if local_agy and health.get('localAgyBinary')!=os.path.abspath(local_agy): return False
+    local_omp=os.environ.get('PERCH_LOCAL_OMP')
+    if local_omp and health.get('localOmpBinary')!=os.path.abspath(local_omp): return False
     if not SOURCE_FINGERPRINT: return True
     return health.get('implementation')==SOURCE_FINGERPRINT
 

@@ -21,7 +21,8 @@ class OmpModelMetadataTests(unittest.TestCase):
                               'defaultThinking':'high','reasoning':True,'input':['text','image'],
                               'headers':{'Authorization':'fixture-private-header'}}]}
         result = subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr='')
-        with patch.object(broker, 'MODELS', None), patch.object(broker.subprocess, 'run', return_value=result):
+        with patch.object(broker, 'MODELS', None), patch.object(broker.shutil, 'which', return_value='/fixture/omp'), \
+             patch.object(broker.subprocess, 'run', return_value=result):
             models = broker.model_catalog()
         self.assertEqual(models[0]['input'], ['text','image'])
         self.assertTrue(models[0]['reasoning'])
@@ -405,10 +406,12 @@ class ProtocolTests(unittest.TestCase):
         s=self.session(); s.state.update(model='gpt-5.4-mini',thinking='xhigh',permissionMode='write')
         process=type('Process',(),{})()
         with patch.object(broker.subprocess,'Popen',return_value=process) as popen, \
+             patch.object(broker.shutil,'which',return_value='/fixture/omp'), \
              patch.object(broker.threading,'Thread'):
             s.launch()
         args=popen.call_args.args[0]
         popen.call_args.kwargs['stderr'].close()
+        self.assertEqual(args[0],'/fixture/omp')
         self.assertEqual(args[args.index('--approval-mode')+1],'write')
         self.assertEqual(args[args.index('--model')+1],'gpt-5.4-mini')
         self.assertEqual(args[args.index('--thinking')+1],'xhigh')
@@ -1662,6 +1665,11 @@ class HandlerContractTests(unittest.TestCase):
         process_guard.start(); self.addCleanup(process_guard.stop)
         catalog_guard=patch.object(broker,'claude_catalog',return_value=[])
         catalog_guard.start(); self.addCleanup(catalog_guard.stop)
+        # Discovery resolves the selected omp before it shells out. Without this a
+        # machine that has no omp never reaches the patched run, and the tests that
+        # drive discovery through it would pass without ever exercising it.
+        omp_guard=patch.object(broker,'omp_binary',return_value='/fixture/omp')
+        omp_guard.start(); self.addCleanup(omp_guard.stop)
         broker.TOKEN='test-token'; broker.SESSIONS.clear(); broker.MODELS=None; broker.AGY_MODELS=[]
         self.s=broker.Session(dict(id='contract',provider='omp',cwd=folder.name,title='Test',model='',
             busy=False,archived=False,updated=0,revision=0,completed=0,messages=[],interactions=[],error=None))
@@ -3070,7 +3078,7 @@ class SetupTests(unittest.TestCase):
             status = broker.setup_status('omp')
         self.assertEqual(status['modelCheck'], 'configured')
         self.assertEqual(len(status['models']), 1)
-        with patch.object(broker, 'MODELS', None), patch.object(broker, 'dsh_catalog', return_value=[]), patch.object(broker, 'codex_catalog', return_value=[]), patch.object(broker, 'claude_catalog', return_value=[]), patch.object(broker.subprocess, 'run', return_value=self.result(json.dumps(catalog))):
+        with patch.object(broker, 'MODELS', None), patch.object(broker, 'dsh_catalog', return_value=[]), patch.object(broker, 'codex_catalog', return_value=[]), patch.object(broker, 'claude_catalog', return_value=[]), patch.object(broker.shutil, 'which', return_value='/fixture/omp'), patch.object(broker.subprocess, 'run', return_value=self.result(json.dumps(catalog))):
             models = broker.combined_catalog()
         self.assertEqual(models[0]['id'], 'fixture')
         self.assertEqual(models[0]['thinking'], ['high'])
@@ -3940,6 +3948,77 @@ class ClaudeModelSwitchTests(unittest.TestCase):
             self.assertEqual(self.request('/sessions/claude-switch/thinking',{'level':'max'})[0],400)
         self.assertEqual((s.state['model'],s.state['thinking']),('opus','high'))
         self.assertEqual(s.sent,[])
+
+
+class LocalOmpTests(unittest.TestCase):
+    """The omp this Mac selected, exactly as the kimi/codex/agy selection works:
+    an unusable selection is an error, never a silent fallback to another omp."""
+
+    def make_binary(self, root):
+        binary = pathlib.Path(root) / 'omp'
+        binary.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "--version" ]; then echo 18.1.16; exit 0; fi\n'
+            'if [ "$1" = "models" ]; then\n'
+            '  echo \'{"models":[{"id":"fixture","provider":"test","name":"Fixture"}]}\'; exit 0\n'
+            'fi\nexit 0\n'
+        )
+        binary.chmod(0o755)
+        return binary
+
+    def session(self):
+        return broker.Session({'id':'local-omp','provider':'omp','cwd':'/tmp','title':'Local','model':'',
+                               'permissionMode':'always-ask','busy':False,'archived':False,'updated':0,
+                               'revision':0,'completed':0,'messages':[],'interactions':[],'error':None})
+
+    def test_launch_catalog_and_setup_use_the_selected_executable(self):
+        with tempfile.TemporaryDirectory() as root:
+            binary = self.make_binary(root)
+            process = type('Process', (), {})()
+            with patch.dict(os.environ, {'PERCH_LOCAL_OMP': str(binary)}), \
+                 patch.object(broker.subprocess, 'Popen', return_value=process) as popen, \
+                 patch.object(broker.threading, 'Thread'):
+                self.session().launch()
+            args = popen.call_args.args[0]
+            popen.call_args.kwargs['stderr'].close()
+            self.assertEqual(args[0], str(binary))
+            # The session directory stays inside this bridge's own state root.
+            self.assertEqual(args[args.index('--session-dir') + 1], str(broker.ROOT / 'omp-sessions'))
+            self.assertEqual(args[args.index('--approval-mode') + 1], 'always-ask')
+            with patch.dict(os.environ, {'PERCH_LOCAL_OMP': str(binary)}), patch.object(broker, 'MODELS', None):
+                self.assertEqual([m['id'] for m in broker.model_catalog()], ['fixture'])
+                status = broker.setup_status('omp')
+            self.assertTrue(status['installed'])
+            self.assertEqual(status['version'], '18.1.16')
+            self.assertEqual(status['models'], [{'id': 'fixture', 'name': 'Fixture', 'provider': 'test'}])
+            self.assertNotIn('PRIVATE', json.dumps(status))
+
+    def test_unusable_selection_is_refused_instead_of_falling_back(self):
+        with tempfile.TemporaryDirectory() as root:
+            for selected in (pathlib.Path(root) / 'missing-omp', pathlib.Path(root) / 'not-executable'):
+                if selected.name == 'not-executable':
+                    selected.write_text('#!/bin/sh\n')
+                with patch.dict(os.environ, {'PERCH_LOCAL_OMP': str(selected)}), \
+                     patch.object(broker.shutil, 'which', return_value='/usr/local/bin/omp'):
+                    with self.assertRaisesRegex(ValueError, '未找到本机 omp'):
+                        broker.omp_binary()
+                    self.assertFalse(broker.setup_status('omp')['installed'])
+            with patch.dict(os.environ, {'PERCH_LOCAL_OMP': 'omp'}), \
+                 patch.object(broker.shutil, 'which', return_value='/usr/local/bin/omp'):
+                with self.assertRaisesRegex(ValueError, '未找到本机 omp'):
+                    broker.omp_binary()
+
+    def test_selected_executable_participates_in_health_and_reuse(self):
+        health = {'version': broker.SERVICE_VERSION, 'implementation': broker.SOURCE_FINGERPRINT,
+                  'localOmpBinary': '/opt/a/omp'}
+        with patch.dict(broker.os.environ, {'PERCH_LOCAL_OMP': '/opt/a/omp'}, clear=False):
+            self.assertTrue(broker.serves_current_code(health))
+            self.assertEqual(broker.health_result()['localOmpBinary'], '/opt/a/omp')
+        with patch.dict(broker.os.environ, {'PERCH_LOCAL_OMP': '/opt/b/omp'}, clear=False):
+            self.assertFalse(broker.serves_current_code(health))
+            self.assertEqual(broker.health_result()['localOmpBinary'], '/opt/b/omp')
+        with patch.dict(broker.os.environ, {}, clear=True):
+            self.assertNotIn('localOmpBinary', broker.health_result())
 
 
 if __name__=='__main__': unittest.main()
