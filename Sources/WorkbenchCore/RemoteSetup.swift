@@ -68,7 +68,7 @@ public enum RemoteSetup {
 
     /// The bridge protocol this build speaks. It must match SERVICE_VERSION in
     /// remote/native-agent-service.py; scripts/check-version.py enforces that.
-    public static let bridgeServiceVersion = 22
+    public static let bridgeServiceVersion = 23
 
     /// Whether a bridge still serving an older protocol keeps every request this
     /// build may send meaningful while its replacement waits for a safe window.
@@ -82,13 +82,16 @@ public enum RemoteSetup {
     /// while v21 waits to run the omp executable this Mac selected (a v20 bridge
     /// still starts the omp it finds on PATH, which the local launcher puts
     /// first), and v21 while v22 waits to hand omp an image as a prompt block (a
-    /// v21 bridge refuses attachments for omp outright); earlier gaps stay gated.
+    /// v21 bridge refuses attachments for omp outright), and v22 while v23 waits
+    /// to hand a dsh session an image the runtime advertised it can take (a v22
+    /// bridge refuses attachments for dsh outright); earlier gaps stay gated.
     public static func bridgeTransitionCompatible(serving: Int, expected: Int = bridgeServiceVersion) -> Bool {
         serving == expected || ((serving == 12 || serving == 13) && (expected == 13 || expected == 14))
             || (serving == 14 && expected == 15) || (serving == 15 && expected == 16)
             || (serving == 16 && expected == 17) || (serving == 17 && expected == 18)
             || (serving == 18 && expected == 19) || (serving == 19 && expected == 20)
             || (serving == 20 && expected == 21) || (serving == 21 && expected == 22)
+            || (serving == 22 && expected == 23)
     }
 
     public static func sshAliases(_ config: String) -> [String] {

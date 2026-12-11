@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 22
+SERVICE_VERSION = 23
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -1705,8 +1705,12 @@ class ACPSessionAdapter:
         s = self.session.state
         prompt_text = text
         images = []
+        # kimi and agy have taken image blocks since attachments shipped and keep
+        # doing so; any other ACP runtime is asked first, and an image it did not
+        # advertise in its handshake is handed over as a path it can read instead.
+        takes_images = s['provider'] in ('kimi', 'agy') or s.get('acpPromptImage') is True
         for a in stored or []:
-            if s['provider'] in ('kimi', 'agy') and a['mediaType'].startswith('image/'):
+            if takes_images and a['mediaType'].startswith('image/'):
                 raw = pathlib.Path(a['path']).read_bytes()
                 images.append({'type':'image','mimeType':a['mediaType'],'data':base64.b64encode(raw).decode('ascii')})
             else:
@@ -2386,7 +2390,7 @@ class Session:
             receipt['error']=self.state.get('error')
     def decode_attachments(self, value):
         if not value: return []
-        if self.state['provider'] not in ('claude','codex','kimi','agy','omp'): raise ValueError('当前 Agent 不支持发送附件')
+        if self.state['provider'] not in ('claude','codex','kimi','agy','omp','dsh'): raise ValueError('当前 Agent 不支持发送附件')
         if not isinstance(value, list) or len(value) > 5: raise ValueError('附件一次最多 5 个')
         result = []
         for item in value:
@@ -2974,6 +2978,12 @@ class Session:
                 if self.acp_adapter.pending_prompt: self.acp_adapter.fail_prompt(str(e['error'].get('message','握手失败')))
                 durable=True
             else:
+                # ACP advertises what a prompt may carry; an image block sent to a
+                # runtime that never offered one fails the turn, so the answer is
+                # kept and the prompt asks it again on every handshake.
+                capabilities=(e.get('result') or {}).get('agentCapabilities') or {}
+                image=(capabilities.get('promptCapabilities') or {}).get('image')
+                s['acpPromptImage']=image if isinstance(image,bool) else None
                 if s.get('resume'):
                     params = {'sessionId':s['resume'],'cwd':s['cwd']}
                     if provider == 'agy': params['mcpServers'] = []

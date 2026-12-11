@@ -214,6 +214,8 @@ func checkRemoteSetup() async throws {
     precondition(!RemoteSetup.bridgeTransitionCompatible(serving: 19, expected: 21))
     precondition(RemoteSetup.bridgeTransitionCompatible(serving: 21, expected: 22))
     precondition(!RemoteSetup.bridgeTransitionCompatible(serving: 20, expected: 22))
+    precondition(RemoteSetup.bridgeTransitionCompatible(serving: 22, expected: 23))
+    precondition(!RemoteSetup.bridgeTransitionCompatible(serving: 21, expected: 23))
 
     let args = try RemoteSetup.sshArguments("fixture", command: "true")
     precondition(args.contains("StrictHostKeyChecking=yes") && args.contains("BatchMode=yes"))
