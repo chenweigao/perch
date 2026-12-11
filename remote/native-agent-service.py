@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 16
+SERVICE_VERSION = 17
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -758,6 +758,35 @@ def clip_chars(value, limit):
     value = value.strip()
     return value if len(value) <= limit else value[:limit-1] + '…'
 
+def interaction_summary(item):
+    """One readable line for a pending approval or question, from the shapes the
+    providers use: the question it asked, else its title with whatever detail says
+    what it was about (a command, a reason, the raw input preview), else its own name."""
+    if not isinstance(item, dict): return '待处理请求'
+    data = item.get('input') if isinstance(item.get('input'), dict) else {}
+    for question in data.get('questions') or []:
+        value = clip_chars(question.get('question'), 200) if isinstance(question, dict) else None
+        if value: return value
+    head = clip_chars(item.get('title'), 120) or clip_chars(item.get('question'), 120)
+    detail = None
+    for key in ('command','reason','message','url','server'):
+        value = data.get(key)
+        if isinstance(value, list): value = ' '.join(str(x) for x in value)
+        detail = clip_chars(value, 200)
+        if detail: break
+    if detail is None: detail = clip_chars(item.get('message'), 200)
+    if head is None:
+        head = detail or clip_chars(item.get('name'), 120) or clip_chars(item.get('method'), 120) or '待处理请求'
+        detail = None
+    return head + ' — ' + detail if detail and detail != head else head
+
+def interaction_is_question(item):
+    """Whether a pending request asks the reader something rather than for a decision."""
+    if not isinstance(item, dict): return False
+    if item.get('name') == 'AskUserQuestion' or item.get('method') in ('input','editor'): return True
+    if isinstance(item.get('input'), dict) and item['input'].get('questions'): return True
+    return bool(clip_chars(item.get('question'), 200))
+
 def json_size(value):
     # Runtime text may hold lone surrogates; a size estimate must not fail on them.
     return len(json.dumps(value, ensure_ascii=False).encode('utf-8', 'surrogatepass'))
@@ -1365,6 +1394,7 @@ class CodexSessionAdapter:
                 self.session.finish('unknown'); self.session.state['busy']=False
             # Children ran inside that app-server and ended with it, unobserved.
             self.pending=[]; self.session.subagents.guard(self.session.subagents.settle,'unknown')
+            self.session.record_expired_interactions('进程退出')
             self.session.state['interactions']=[]; self.interactions={}; self.session.touch(True)
     def child(self, thread_id):
         entry=self.session.subagents.entries.get(thread_id) if isinstance(thread_id,str) else None
@@ -2241,6 +2271,22 @@ class Session:
         self.state['revision'] += 1
         if durable or time.monotonic()-self.last_save > 1: self.persist()
         with WATCH: WATCH.notify_all()
+    def record_expired_interactions(self, reason='进程退出'):
+        """Write every pending approval or question into history before it is dropped.
+        A request nobody can answer any more must stay visible and traceable instead of
+        vanishing from the transcript. Nothing is answered or replayed on the reader's
+        behalf: the entry only says what was waiting and why it no longer can be answered.
+        Returns how many entries were written."""
+        pending = [x for x in (self.state.get('interactions') or []) if isinstance(x, dict)]
+        for index, item in enumerate(pending):
+            kind = '提问' if interaction_is_question(item) else '审批'
+            text = '%s因%s失效：%s' % (kind, reason, interaction_summary(item))
+            agent = item.get('subagent')
+            if isinstance(agent, dict) and agent.get('title'): text += '（子 Agent：%s）' % agent['title']
+            # One entry per request, keyed by its own id, so a second pass cannot double it.
+            self.upsert({'role':'assistant','content':[{'type':'text','text':text}],'timestamp':time.time()},
+                        'expired:' + str(item.get('id') or index))
+        return len(pending)
     def refresh_stall(self):
         """ACP requests never time out, so a silent runtime would leave the turn busy
         with nothing to show. Publish that as state — the turn stays running and can
@@ -2471,6 +2517,9 @@ class Session:
                 if self.deleted: return
                 if self.state['busy']: self.state['error'] = self.state['error'] or '远端进程退出，任务未完成；可重新发送继续历史'
                 if self.state['busy']: self.finish('unknown')
+                # The requests died with the process; say so in the transcript
+                # instead of clearing them into nothing.
+                self.record_expired_interactions('进程退出')
                 self.state['busy'] = False; self.state['interactions'] = []; self.subagents.guard(self.subagents.settle); self.touch(True)
     def upsert(self, message, identity):
         value = copy.deepcopy(normalize(message,identity))
@@ -2880,8 +2929,13 @@ def load():
     for path in (ROOT/'sessions').glob('*.json'):
         s=json.loads(path.read_text())
         if s['busy']: s['error']='托管服务曾中断，任务未完成；发送新消息以恢复历史'
-        s['busy']=False; s['interactions']=[]; s['revision']+=1
-        restored=Session(s); restored.persist(); SESSIONS[s['id']]=restored
+        s['busy']=False; s['revision']+=1
+        restored=Session(s)
+        # The service restarted, so the runtime that owed these answers is gone too:
+        # record what was waiting before the list is cleared.
+        restored.record_expired_interactions('服务重启')
+        s['interactions']=[]
+        restored.persist(); SESSIONS[s['id']]=restored
         for receipt in s.get('requests',{}).values():
             if receipt['status'] in ('submitting','submitted','accepted','running'): receipt['status']='unknown'
         if s.get('turnState') in ('submitting','submitted','accepted','running'): restored.finish('unknown')
