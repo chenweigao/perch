@@ -208,6 +208,18 @@ dotnet test tests/Perch.App.Tests/Perch.App.Tests.csproj -c Release
 On a real Windows 10/11 x64 machine with a reachable Linux dev host that has a running
 bridge:
 
+`windows/scripts/acceptance.py` walks these nine steps in order, asks for a verdict per
+step, and writes a record to `windows/acceptance/<date>.md` from
+`windows/acceptance/RECORD-TEMPLATE.md`. It first runs two pre-flight checks: the client
+and bridge protocol constants must agree, and the WPF lifecycle tests must pass. A step
+that was not run is recorded as `unverified` and the run exits 3 — an unverified step is
+never reported as a pass, and on a machine without Windows every manual step comes back
+`unverified`. Exit 0 means every step passed, 1 means something failed.
+
+```powershell
+python windows/scripts/acceptance.py --operator "your name"
+```
+
 1. **Connect.** Enter the SSH alias, remote port, and token. Confirm the sidebar lists the
    host's sessions. Check the SSH child binds only `127.0.0.1` (e.g. `netstat -ano`).
 2. **Host key.** Point at a host with an unknown key: the connect must **fail** with the
