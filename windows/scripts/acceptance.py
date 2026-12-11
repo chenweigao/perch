@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Drive the nine Windows acceptance steps and write a record of what was checked.
+"""Drive the Windows acceptance steps and write a record of what was checked.
 
 The steps are the manual ones in windows/README.md; this script keeps them in
 order, asks for a verdict per step, and writes a record that says exactly which
 steps were verified. A step that was not run is recorded as `unverified` and the
 run exits 3: an unverified step is never reported as a pass.
+
+The numbered steps in windows/README.md are parsed, and the run refuses to start
+(exit 2) when they and this script's list disagree in either direction: a step
+the README lists that this script does not drive would otherwise let a record
+read as a full pass without that step ever having been asked about.
 
 Without a Windows host every manual step is recorded as `unverified` with the
 reason, so running this on a build machine produces an honest "nothing was
@@ -34,8 +39,10 @@ CLIENT = ROOT / "windows" / "src" / "Perch.Core" / "Protocol" / "Models.cs"
 BRIDGE = ROOT / "remote" / "native-agent-service.py"
 WPF_TESTS = ["dotnet", "test", "tests/Perch.App.Tests/Perch.App.Tests.csproj", "-c", "Release"]
 
-# The nine steps of windows/README.md, in order. The titles are checked against
-# the README so the two cannot drift apart silently.
+# The manual steps of windows/README.md, in the README's order. `step_check()`
+# parses the README's numbered list and refuses to run when the two differ, so a
+# step added to the README cannot be skipped silently; the record carries the
+# README's own step numbers.
 STEPS = [
     ("Connect", "Enter the SSH alias, remote port and token; confirm the sidebar lists the host's sessions "
                 "and the SSH child binds only 127.0.0.1 (netstat -ano)."),
@@ -45,17 +52,47 @@ STEPS = [
                       "duplicate or re-append text across polls."),
     ("Switch sessions", "While a reply streams, switch to another session and back; the old session's "
                         "content must never appear under the new selection."),
+    ("Page backwards", "In a session longer than one page, click 加载更早的记录: older messages must appear "
+                       "above the current ones with no duplicates and no gap, and the line you were reading "
+                       "must stay where it was. Click until the button disappears; page while a reply "
+                       "streams (nothing may be re-appended); switch sessions while a page loads (the other "
+                       "session must not gain the older messages); restart or compact the session on the "
+                       "host (new epoch) and click again — it must re-read cleanly."),
     ("Send", "Send a message with Chinese, emoji, spaces, quotes and shell metacharacters; it must arrive "
              "verbatim and the user bubble must show it unchanged."),
     ("Cancel vs disconnect", "With a turn running, click 取消回合: the turn stops and the connection stays. "
                              "Then click 断开: ssh.exe exits and the UI goes offline while the remote "
                              "bridge and agent keep running (verify on the host)."),
-    ("Approval", "Trigger a command that needs approval; the banner must show it as pending and Perch must "
-                 "not approve or deny it."),
+    ("Approval", "Trigger a command that needs approval; the card must show the request and its own "
+                 "decisions and nothing may happen until you click. Click 拒绝: the agent must be denied, "
+                 "and clicking again must show the bridge's refusal rather than a second answer. Reconnect "
+                 "while a request is pending: it must still be pending afterwards, never answered on its "
+                 "own."),
     ("Failure paths", "Kill the SSH connection (drop the VPN): the UI reports a fault and offers reconnect "
                       "without crashing or leaking the token."),
     ("Token file ACL", "A token file readable by Users must be refused; one readable only by you must load."),
 ]
+
+README_STEP = re.compile(r"^\s*(\d+)\. \*\*(.+?)\.\*\*", re.M)
+
+
+def readme_steps(text: str) -> list[tuple[int, str]]:
+    """The README's numbered acceptance steps as (number, title), in file order."""
+    return [(int(number), title) for number, title in README_STEP.findall(text)]
+
+
+def step_check(readme: str) -> tuple[dict[str, int], list[str]]:
+    """The README's step numbers by title, plus every disagreement with this script."""
+    listed = readme_steps(readme)
+    titles = [title for _, title in listed]
+    driven = [title for title, _ in STEPS]
+    problems = []
+    for number, title in listed:
+        if title not in driven:
+            problems.append(f"windows/README.md step {number} “{title}” is not driven by this script")
+    if [title for title in titles if title in driven] != driven:
+        problems.append("this script's steps and windows/README.md's numbered steps differ or are out of order")
+    return {title: number for number, title in listed}, problems
 
 
 def declared_version(path: Path, pattern: str) -> int | None:
@@ -101,13 +138,15 @@ def main() -> int:
     args = parser.parse_args()
 
     readme = README.read_text(encoding="utf-8")
-    missing = [title for title, _ in STEPS if f"**{title}.**" not in readme]
-    if missing:
-        print(f"windows/README.md no longer lists these steps: {', '.join(missing)}")
+    numbers, problems = step_check(readme)
+    if problems:
+        for problem in problems:
+            print(problem)
         return 2
 
     rows = [("P1", "Protocol constants", *protocol_check()), ("P2", "WPF lifecycle tests", *test_check())]
-    for number, (title, instruction) in enumerate(STEPS, start=1):
+    for title, instruction in STEPS:
+        number = numbers[title]
         if args.non_interactive or platform.system() != "Windows":
             reason = "not run (--non-interactive)" if args.non_interactive else "no Windows host"
             rows.append((str(number), title, "unverified", reason))
