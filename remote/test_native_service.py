@@ -3584,4 +3584,87 @@ class AcpStallTests(unittest.TestCase):
         self.assertFalse(s.state['busy']); self.assertEqual(s.summary()['turnState'],'stopped')
 
 
+class ExpiredInteractionTests(unittest.TestCase):
+    """A request that dies with its runtime must stay in the transcript: the reader sees
+    what was waiting and that it can no longer be answered, never a blank. Nothing is
+    answered or replayed for them."""
+    APPROVAL={'id':'a1','name':'Bash','title':'Bash','input':{'command':'rm -rf build/'}}
+    QUESTION={'id':'q1','name':'AskUserQuestion','title':'需要确认','input':{'questions':[{'question':'要不要继续？','options':['是','否']}]}}
+    def setUp(self):
+        root=tempfile.TemporaryDirectory(); self.addCleanup(root.cleanup)
+        self.root=pathlib.Path(root.name)
+        root_patch=patch.object(broker,'ROOT',self.root); root_patch.start(); self.addCleanup(root_patch.stop)
+        guard=patch.object(broker.subprocess,'Popen',side_effect=AssertionError('expired tests must not launch a real process'))
+        guard.start(); self.addCleanup(guard.stop)
+        self.sent=[]
+    def session(self, provider='claude', interactions=()):
+        s=broker.Session({'id':'expired-'+provider,'provider':provider,'cwd':str(self.root),'title':'T','model':'','busy':True,
+                          'archived':False,'updated':0,'revision':0,'completed':0,'messages':[],
+                          'interactions':list(interactions),'error':None})
+        s.send=lambda value:self.sent.append(value)
+        s.process=type('Process',(),{'stdout':iter([]),'poll':lambda _self:0})()
+        return s
+    def texts(self, s):
+        return [p['text'] for m in s.state['messages'] for p in m['content'] if p['type']=='text']
+    def test_worker_exit_records_the_pending_approval(self):
+        s=self.session(interactions=[self.APPROVAL])
+        s.read()
+        self.assertEqual(self.texts(s),['审批因进程退出失效：Bash — rm -rf build/'])
+        entry=s.state['messages'][0]
+        # Plain assistant text: the client folds runtime context away, and a notice
+        # nobody can act on must not look like something the reader typed.
+        self.assertEqual(entry['role'],'assistant'); self.assertNotIn('source',entry['content'][0])
+        self.assertEqual(s.prompt_indices,[])
+        self.assertEqual(s.state['interactions'],[])
+        # Nothing is answered on the reader's behalf.
+        self.assertEqual(self.sent,[])
+    def test_a_question_is_recorded_as_a_question(self):
+        s=self.session(interactions=[self.QUESTION])
+        s.read()
+        self.assertEqual(self.texts(s),['提问因进程退出失效：要不要继续？'])
+    def test_a_subagent_request_names_its_agent(self):
+        item=dict(self.APPROVAL, subagent={'id':'agent-1','title':'列出文件'})
+        s=self.session(interactions=[item])
+        s.read()
+        self.assertEqual(self.texts(s),['审批因进程退出失效：Bash — rm -rf build/（子 Agent：列出文件）'])
+    def test_nothing_is_written_when_nothing_was_pending(self):
+        s=self.session()
+        s.read()
+        self.assertEqual(s.state['messages'],[])
+        self.assertFalse(s.state['busy'])
+    def test_recording_twice_does_not_duplicate_an_entry(self):
+        s=self.session(interactions=[self.APPROVAL])
+        self.assertEqual(s.record_expired_interactions(),1)
+        self.assertEqual(s.record_expired_interactions(),1)
+        self.assertEqual(len(s.state['messages']),1)
+    def test_a_request_without_a_usable_shape_still_leaves_a_trace(self):
+        s=self.session(interactions=[{'id':'x1'}])
+        s.read()
+        self.assertEqual(self.texts(s),['审批因进程退出失效：待处理请求'])
+    def test_codex_app_server_exit_records_the_request(self):
+        s=self.session('codex',[self.QUESTION])
+        client=object(); s.codex_adapter.client=client
+        s.codex_adapter.exit(client,'app-server 退出')
+        self.assertEqual(self.texts(s),['提问因进程退出失效：要不要继续？'])
+        self.assertEqual(s.state['interactions'],[]); self.assertEqual(s.codex_adapter.interactions,{})
+        self.assertEqual(s.state['error'],'app-server 退出')
+    def test_service_restart_records_the_request(self):
+        state={'id':'expired-restart','provider':'claude','cwd':str(self.root),'title':'T','model':'','busy':False,
+               'archived':False,'updated':0,'revision':0,'completed':0,'messages':[],'interactions':[self.QUESTION],'error':None}
+        (self.root/'sessions').mkdir()
+        (self.root/'sessions'/'expired-restart.json').write_text(json.dumps(state))
+        with patch.object(broker,'SESSIONS',{}):
+            broker.load()
+            restored=broker.SESSIONS['expired-restart']
+            self.assertEqual(self.texts(restored),['提问因服务重启失效：要不要继续？'])
+            self.assertEqual(restored.state['interactions'],[])
+        # The record is on disk too, so a second restart does not lose it and does not repeat it.
+        saved=json.loads((self.root/'sessions'/'expired-restart.json').read_text())
+        self.assertEqual([p['text'] for m in saved['messages'] for p in m['content'] if p['type']=='text'],
+                         ['提问因服务重启失效：要不要继续？'])
+        with patch.object(broker,'SESSIONS',{}):
+            broker.load()
+            self.assertEqual(len(broker.SESSIONS['expired-restart'].state['messages']),1)
+
+
 if __name__=='__main__': unittest.main()
