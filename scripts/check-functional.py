@@ -158,6 +158,9 @@ def main():
             ("model-metadata", [python, "-m", "unittest", "discover", "-s", "Tests/ModelMetadata"], 60),
             ("localization", [python, "scripts/check-localization.py"], 60),
             ("localization-tests", [python, "-m", "unittest", "discover", "-s", "Tests/Localization"], 60),
+            # Offline: compares the pins and the used surface with the verified manifest.
+            ("provider-versions", [python, "scripts/check-provider-versions.py"], 60),
+            ("provider-version-tests", [python, "-m", "unittest", "discover", "-s", "Tests/ProviderVersions"], 60),
             ("radius", [python, "scripts/check-radius-tokens.py"], 60),
             ("colors", [python, "scripts/check-color-tokens.py"], 60),
             ("fonts", [python, "scripts/check-font-tokens.py"], 60),
