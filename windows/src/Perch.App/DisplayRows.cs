@@ -1,5 +1,8 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows;
 using Perch.Core.Protocol;
 using Perch.Core.State;
@@ -102,33 +105,235 @@ public sealed class MessageRow
     public Visibility TextVisibility => string.IsNullOrEmpty(Text) ? Visibility.Collapsed : Visibility.Visible;
 }
 
-/// A pending approval/question. The MVP displays it and never answers it.
-public sealed class InteractionRow
+/// One offered option. A question's option records the answer it selects; a select
+/// request's option submits the choice.
+public sealed class InteractionOption
 {
+    public InteractionOption(InteractionRow owner, string label, QuestionRow? question = null)
+    {
+        Owner = owner;
+        Label = label;
+        Question = question;
+    }
+
+    public InteractionRow Owner { get; }
+    public QuestionRow? Question { get; }
+    public string Label { get; }
+}
+
+/// One question of an `AskUserQuestion` request, with what the reader answered.
+public sealed class QuestionRow : Observable
+{
+    private string _answer = string.Empty;
+
+    public QuestionRow(InteractionRow owner, InteractionQuestion question)
+    {
+        Owner = owner;
+        Key = question.Key;
+        Header = question.Header;
+        Text = question.Text;
+        Options = question.Options.Select(label => new InteractionOption(owner, label, this)).ToList();
+    }
+
+    public InteractionRow Owner { get; }
+    public string Key { get; }
+    public string Header { get; private set; }
+    public string Text { get; private set; }
+    public IReadOnlyList<InteractionOption> Options { get; private set; }
+
+    /// What the reader answered. A poll never resets it, so a typed answer survives
+    /// until the request itself leaves the snapshot.
+    public string Answer
+    {
+        get => _answer;
+        set { if (Set(ref _answer, value)) Owner.RaiseGates(); }
+    }
+
+    public Visibility HeaderVisibility => string.IsNullOrEmpty(Header) ? Visibility.Collapsed : Visibility.Visible;
+
+    /// Refreshes what the bridge now shows, keeping the answer already typed.
+    public void Update(InteractionQuestion question)
+    {
+        Header = question.Header;
+        Text = question.Text;
+        Options = question.Options.Select(label => new InteractionOption(Owner, label, this)).ToList();
+        OnPropertyChanged(nameof(Header));
+        OnPropertyChanged(nameof(Text));
+        OnPropertyChanged(nameof(Options));
+        OnPropertyChanged(nameof(HeaderVisibility));
+    }
+}
+
+/// A pending approval or question, with the decisions its own shape allows. The row
+/// owns what the reader typed and clicked; it never decides anything itself.
+public sealed class InteractionRow : Observable
+{
+    private static readonly string[] GateNames =
+    {
+        nameof(CanSubmit), nameof(CanApprovePlan), nameof(CanRequestPlanChanges), nameof(CanDeferPlan),
+        nameof(CanResumePlan), nameof(CanChoose), nameof(ShowApproval), nameof(ShowSelect), nameof(ShowQuestion),
+        nameof(ShowFreeText), nameof(ShowPlanReview), nameof(ShowPlanActions), nameof(ShowPlanResume),
+        nameof(HasSubagent),
+    };
+
+    private string _title = string.Empty;
+    private string _detail = string.Empty;
+    private string _subagent = string.Empty;
+    private InteractionKind _kind;
+    private IReadOnlyList<InteractionOption> _options = Array.Empty<InteractionOption>();
+    private string _planContent = string.Empty;
+    private bool _planComplete;
+    private bool _planDeferred;
+    private string _text = string.Empty;
+    private string _feedback = string.Empty;
+    private bool _isSubmitting;
+
     public InteractionRow(BridgeInteraction interaction)
     {
         Id = interaction.Id;
-        Title = interaction.Title ?? interaction.Name ?? "等待确认";
-        Detail = RenderDetail(interaction);
-        Kind = interaction.Name ?? interaction.Method ?? "interaction";
+        Update(interaction);
     }
 
     public string Id { get; }
-    public string Title { get; }
-    public string Detail { get; }
-    public string Kind { get; }
+    public string Title { get => _title; private set => Set(ref _title, value); }
+    public string Detail { get => _detail; private set => Set(ref _detail, value); }
+    public string Subagent { get => _subagent; private set => Set(ref _subagent, value); }
+    public InteractionKind Kind { get => _kind; private set => Set(ref _kind, value); }
+    public IReadOnlyList<InteractionOption> Options
+    {
+        get => _options;
+        private set { _options = value; OnPropertyChanged(); }
+    }
+    public ObservableCollection<QuestionRow> Questions { get; } = new();
+    public string PlanContent { get => _planContent; private set => Set(ref _planContent, value); }
+    public bool PlanComplete { get => _planComplete; private set => Set(ref _planComplete, value); }
+    public bool PlanDeferred { get => _planDeferred; private set => Set(ref _planDeferred, value); }
+
+    public string Text { get => _text; set { if (Set(ref _text, value)) RaiseGates(); } }
+    public string Feedback { get => _feedback; set { if (Set(ref _feedback, value)) RaiseGates(); } }
+    public bool IsSubmitting { get => _isSubmitting; set { if (Set(ref _isSubmitting, value)) RaiseGates(); } }
+
+    public bool ShowApproval => Kind is InteractionKind.Approval or InteractionKind.Confirm;
+    public bool ShowSelect => Kind == InteractionKind.Select;
+    public bool ShowQuestion => Kind == InteractionKind.Question;
+    public bool ShowFreeText => Kind == InteractionKind.FreeText;
+    public bool ShowPlanReview => Kind == InteractionKind.PlanReview;
+    public bool ShowPlanActions => ShowPlanReview && !PlanDeferred;
+    public bool ShowPlanResume => ShowPlanReview && PlanDeferred;
+    public bool HasSubagent => !string.IsNullOrEmpty(Subagent);
+
+    /// A decision can be submitted only when the request's own shape allows it: every
+    /// question answered, free text filled in, and nothing already in flight.
+    public bool CanSubmit => !_isSubmitting && (Kind switch
+    {
+        InteractionKind.Question => Questions.Count > 0 && Questions.All(q => !string.IsNullOrWhiteSpace(q.Answer)),
+        InteractionKind.FreeText => !string.IsNullOrWhiteSpace(_text),
+        InteractionKind.PlanReview => false,
+        _ => true,
+    });
+    /// Choosing an option or typing is always allowed while nothing is in flight — a
+    /// question with several entries must stay answerable before all of them are filled.
+    public bool CanChoose => !_isSubmitting;
+    public bool CanApprovePlan => !_isSubmitting && ShowPlanActions && PlanComplete;
+    public bool CanRequestPlanChanges => !_isSubmitting && ShowPlanActions && !string.IsNullOrWhiteSpace(_feedback);
+    public bool CanDeferPlan => !_isSubmitting && ShowPlanActions;
+    public bool CanResumePlan => !_isSubmitting && ShowPlanResume;
+
+    /// Refreshes the row from the snapshot, keeping what the reader already typed.
+    public void Update(BridgeInteraction interaction)
+    {
+        Kind = InteractionAnswer.KindOf(interaction);
+        Title = interaction.Title ?? interaction.Name ?? "等待确认";
+        // A question and a plan render their own payload below; repeating the raw input
+        // JSON here would only be noise.
+        Detail = Kind is InteractionKind.Question or InteractionKind.PlanReview
+            ? string.Empty
+            : RenderDetail(interaction);
+        Subagent = SubagentTitle(interaction);
+        Options = InteractionAnswer.Options(interaction).Select(label => new InteractionOption(this, label)).ToList();
+        UpdateQuestions(interaction);
+        UpdatePlan(interaction);
+        RaiseGates();
+    }
+
+    public InteractionReply Approve() => new(Id, InteractionDecision.Approve);
+    public InteractionReply Reject() => new(Id, InteractionDecision.Reject);
+    public InteractionReply Cancel() => new(Id, InteractionDecision.Cancel);
+    public InteractionReply Choose(string option) => new(Id, InteractionDecision.Choose, Value: option);
+    public InteractionReply SubmitText() => new(Id, InteractionDecision.Choose, Value: Text);
+    public InteractionReply Answer() => new(Id, InteractionDecision.Answer,
+        Answers: Questions.ToDictionary(q => q.Key, q => q.Answer, StringComparer.Ordinal));
+    public InteractionReply ApprovePlan() => new(Id, InteractionDecision.ApprovePlan);
+    public InteractionReply RequestPlanChanges() => new(Id, InteractionDecision.RequestPlanChanges, Feedback: Feedback);
+    public InteractionReply DeferPlan() => new(Id, InteractionDecision.DeferPlan);
+    public InteractionReply ResumePlan() => new(Id, InteractionDecision.ResumePlan);
+
+    internal void RaiseGates()
+    {
+        foreach (var name in GateNames) OnPropertyChanged(name);
+    }
+
+    private void UpdateQuestions(BridgeInteraction interaction)
+    {
+        var questions = InteractionAnswer.Questions(interaction);
+        var existing = new Dictionary<string, QuestionRow>(StringComparer.Ordinal);
+        foreach (var row in Questions) existing.TryAdd(row.Key, row);
+        var next = new List<QuestionRow>(questions.Count);
+        foreach (var question in questions)
+        {
+            if (existing.TryGetValue(question.Key, out var row))
+            {
+                row.Update(question);
+                next.Add(row);
+            }
+            else
+            {
+                next.Add(new QuestionRow(this, question));
+            }
+        }
+
+        var unchanged = next.Count == Questions.Count;
+        for (var i = 0; unchanged && i < next.Count; i++) unchanged = ReferenceEquals(next[i], Questions[i]);
+        if (unchanged) return;
+        Questions.Clear();
+        foreach (var row in next) Questions.Add(row);
+    }
+
+    private void UpdatePlan(BridgeInteraction interaction)
+    {
+        if (interaction.PlanReview is not JsonObject plan)
+        {
+            PlanContent = string.Empty;
+            PlanComplete = false;
+            PlanDeferred = false;
+            return;
+        }
+        PlanContent = TextOf(plan["content"]) ?? string.Empty;
+        PlanComplete = plan["complete"] is { } flag && flag.GetValueKind() == JsonValueKind.True;
+        PlanDeferred = string.Equals(TextOf(plan["status"]), "deferred", StringComparison.Ordinal);
+    }
 
     private static string RenderDetail(BridgeInteraction interaction)
     {
-        if (interaction.Input is System.Text.Json.Nodes.JsonObject input)
+        if (interaction.Input is JsonObject input)
         {
             foreach (var key in new[] { "command", "reason", "message", "cwd", "path" })
             {
-                if (input[key] is System.Text.Json.Nodes.JsonValue value)
-                    return key + ": " + value.ToJsonString();
+                if (TextOf(input[key]) is { } value) return key + ": " + value;
             }
             return input.ToJsonString();
         }
         return interaction.Message ?? interaction.Input?.ToJsonString() ?? string.Empty;
     }
+
+    private static string SubagentTitle(BridgeInteraction interaction)
+    {
+        if (interaction.Subagent is not JsonObject agent) return string.Empty;
+        foreach (var key in new[] { "title", "type", "id" })
+            if (TextOf(agent[key]) is { Length: > 0 } value) return value;
+        return string.Empty;
+    }
+
+    private static string? TextOf(JsonNode? node) =>
+        node is { } value && value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : null;
 }

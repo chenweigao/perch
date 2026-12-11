@@ -21,6 +21,13 @@ public sealed class FixtureBridge : IBridgeTransport
     public int AbortCalls { get; private set; }
     public string? LastAbortTurnId { get; private set; }
 
+    /// Every `/answer` the client sent, with the body it carried. `AnswerError` makes the
+    /// route refuse the way the bridge refuses a request it no longer holds.
+    public int AnswerCalls { get; private set; }
+    public object? LastAnswerBody { get; private set; }
+    public string? AnswerError { get; set; }
+    public int AnswerStatus { get; set; } = 400;
+
     public FixtureBridge()
     {
         _routes = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -48,6 +55,13 @@ public sealed class FixtureBridge : IBridgeTransport
         if (request.Method == "POST")
         {
             if (PostGate is not null) await PostGate;
+            if (request.PathAndQuery.EndsWith("/answer"))
+            {
+                AnswerCalls++;
+                LastAnswerBody = request.Body;
+                if (AnswerError is not null) throw new BridgeException(AnswerError) { StatusCode = AnswerStatus };
+                return "{\"ok\":true}";
+            }
             if (request.PathAndQuery.EndsWith("/abort"))
             {
                 AbortCalls++;
@@ -424,7 +438,7 @@ public class SessionControllerTests
     }
 
     [Fact]
-    public async Task PendingApprovalIsSurfacedAndNeverAutoAnswered()
+    public async Task PollingSurfacesAPendingApprovalAndNeverAnswersIt()
     {
         var bridge = new FixtureBridge()
             .WithSnapshot("/sessions/ses-approval?turns=25", "session-snapshot-approval.json");
@@ -435,8 +449,136 @@ public class SessionControllerTests
 
         var pending = Assert.Single(controller.PendingInteractions);
         Assert.Equal("codex-request-7", pending.Id);
-        // The client only reads: it never POSTs an answer for the interaction.
+        // Reading a pending request never answers it: no decision leaves this client
+        // until the reader makes one.
+        Assert.Equal(0, bridge.AnswerCalls);
         Assert.DoesNotContain(bridge.Requests, r => r.PathAndQuery.EndsWith("/answer"));
+    }
+
+    [Fact]
+    public async Task AnExplicitAnswerPostsThatRequestsOwnDecision()
+    {
+        var bridge = new FixtureBridge()
+            .WithSnapshot("/sessions/ses-approval?turns=25", "session-snapshot-approval.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-approval");
+        await controller.PollOnceAsync(default);
+
+        await controller.AnswerAsync(new InteractionReply("codex-request-7", InteractionDecision.Approve), default);
+
+        var request = bridge.Requests.Single(r => r.PathAndQuery.EndsWith("/answer"));
+        Assert.Equal("POST", request.Method);
+        Assert.Equal("/sessions/ses-approval/answer", request.PathAndQuery);
+        using var document = JsonDocument.Parse(BridgeJson.Write(request.Body!));
+        Assert.Equal("codex-request-7", document.RootElement.GetProperty("id").GetString());
+        Assert.True(document.RootElement.GetProperty("allow").GetBoolean());
+        Assert.False(document.RootElement.TryGetProperty("cancelled", out _));
+        Assert.False(document.RootElement.TryGetProperty("value", out _));
+    }
+
+    [Fact]
+    public async Task AnsweringWhileOfflineIsRefusedAndNothingIsSent()
+    {
+        var bridge = new FixtureBridge()
+            .WithSnapshot("/sessions/ses-approval?turns=25", "session-snapshot-approval.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-approval");
+        await controller.PollOnceAsync(default);
+
+        controller.MarkOffline();
+
+        await Assert.ThrowsAsync<PerchException>(() =>
+            controller.AnswerAsync(new InteractionReply("codex-request-7", InteractionDecision.Approve), default));
+        // Neither approved nor denied while the client is offline.
+        Assert.Equal(0, bridge.AnswerCalls);
+    }
+
+    [Fact]
+    public async Task ARepeatedAnswerIsRefusedByTheBridgeAndSurfaced()
+    {
+        var bridge = new FixtureBridge()
+            .WithSnapshot("/sessions/ses-approval?turns=25", "session-snapshot-approval.json");
+        var observer = new RecordingObserver();
+        var controller = MakeController(bridge, observer);
+        controller.BeginOnlineSession();
+        controller.Select("ses-approval");
+        await controller.PollOnceAsync(default);
+        await controller.AnswerAsync(new InteractionReply("codex-request-7", InteractionDecision.Approve), default);
+
+        // The bridge no longer holds the request, and answers that case without a message
+        // of its own; the client must still say what happened instead of showing a status.
+        bridge.AnswerError = "HTTP 400";
+        var refused = await Assert.ThrowsAsync<BridgeException>(() =>
+            controller.AnswerAsync(new InteractionReply("codex-request-7", InteractionDecision.Approve), default));
+
+        Assert.Equal(400, refused.StatusCode);
+        Assert.Contains("已被应答", refused.Message);
+        Assert.Contains(observer.Errors, message => message.Contains("已被应答"));
+        Assert.Equal(2, bridge.AnswerCalls);
+    }
+
+    [Fact]
+    public async Task ASecondAnswerWhileOneIsInFlightIsRefused()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bridge = new FixtureBridge()
+            .WithSnapshot("/sessions/ses-approval?turns=25", "session-snapshot-approval.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-approval");
+        await controller.PollOnceAsync(default);
+        bridge.PostGate = gate.Task;
+
+        var first = controller.AnswerAsync(new InteractionReply("codex-request-7", InteractionDecision.Approve), default);
+        await WaitUntil(() => bridge.Requests.Any(r => r.PathAndQuery.EndsWith("/answer")));
+
+        await Assert.ThrowsAsync<PerchException>(() =>
+            controller.AnswerAsync(new InteractionReply("codex-request-7", InteractionDecision.Reject), default));
+
+        gate.SetResult();
+        await first;
+        Assert.Equal(1, bridge.Requests.Count(r => r.PathAndQuery.EndsWith("/answer")));
+    }
+
+    [Fact]
+    public async Task ADecisionTheRequestDoesNotAcceptSendsNothing()
+    {
+        var bridge = new FixtureBridge()
+            .WithSnapshot("/sessions/ses-approval?turns=25", "session-snapshot-approval.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-approval");
+        await controller.PollOnceAsync(default);
+
+        // A tool approval takes allow/deny only: cancelling it, or answering it as if it
+        // were a question or a plan, is refused before anything reaches the bridge.
+        foreach (var decision in new[]
+                 {
+                     InteractionDecision.Cancel, InteractionDecision.Choose, InteractionDecision.Answer,
+                     InteractionDecision.ApprovePlan, InteractionDecision.DeferPlan,
+                 })
+        {
+            await Assert.ThrowsAsync<PerchException>(() =>
+                controller.AnswerAsync(new InteractionReply("codex-request-7", decision), default));
+        }
+        Assert.Equal(0, bridge.AnswerCalls);
+    }
+
+    [Fact]
+    public async Task AnsweringARequestThatIsNotPendingIsRefused()
+    {
+        var bridge = new FixtureBridge()
+            .WithSnapshot("/sessions/ses-approval?turns=25", "session-snapshot-approval.json");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select("ses-approval");
+        await controller.PollOnceAsync(default);
+
+        await Assert.ThrowsAsync<PerchException>(() =>
+            controller.AnswerAsync(new InteractionReply("codex-request-8", InteractionDecision.Approve), default));
+        Assert.Equal(0, bridge.AnswerCalls);
     }
 
     [Fact]
@@ -496,6 +638,12 @@ public class SessionControllerTests
     {
         var snapshot = Fixtures.Read<BridgeSnapshot>("session-snapshot-paged.json");
         return snapshot.History!.Epoch;
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        for (var attempt = 0; attempt < 200 && !condition(); attempt++) await Task.Delay(10);
+        Assert.True(condition(), "条件在超时前没有成立。");
     }
 
     /// A bridge whose catalog is empty, to test the selection-vanished path.
