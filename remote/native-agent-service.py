@@ -1032,7 +1032,29 @@ class CodexSessionAdapter:
             if 'reasoningEffort' in result: s['thinking']=result.get('reasoningEffort')
             elif 'reasoningEffort' in thread: s['thinking']=thread.get('reasoningEffort')
         if thread.get('updatedAt'): s['updated']=thread['updatedAt']
+    def sent_image_prompts(self):
+        # Only turn/start can carry images. Keep the bridge's display text, never
+        # the local paths or image data that may come back in UserInput.
+        s=self.session.state; prompts={}
+        if s.get('resume')!=s['id']: return prompts
+        for key,receipt in s.get('requests',{}).items():
+            turn=receipt.get('runtimeTurnId'); text=receipt.get('text')
+            # Session.prompt appends one digest per attachment after the text hash.
+            if not turn or not isinstance(text,str) or ':' not in receipt.get('digest',''): continue
+            index=self.session.message_indices.get(key)
+            if index is None: continue
+            message=s['messages'][index]
+            if message['role']!='user' or len(message['content'])!=1: continue
+            display=message['content'][0].get('text','')
+            # Look only in the appended marks, not in a caption quoting one.
+            prefix=text+'\n' if text.strip() else ''
+            if not display.startswith(prefix): continue
+            marks=display[len(prefix):]
+            if marks.startswith('[图片: ') or (marks.startswith('[附件: ') and '\n[图片: ' in marks):
+                prompts[turn]=message
+        return prompts
     def hydrate(self):
+        prompts=self.sent_image_prompts()
         self.session.state['messages']=[]; self.session.reset_history_index(); self.parts={}; self.outputs={}
         cursor=None
         while True:
@@ -1040,9 +1062,9 @@ class CodexSessionAdapter:
             if cursor: params['cursor']=cursor
             page=self.client.request('thread/items/list',params)
             for entry in page.get('data') or []:
-                # History registers the children its subAgentActivity items name.
-                self.item(entry.get('item') or {},True,turn_id=entry.get('turnId'),history=True,
-                                at=entry.get('startedAtMs') or entry.get('completedAtMs'))
+                turn=entry.get('turnId')
+                self.item(entry.get('item') or {},True,turn_id=turn,history=True,sent_prompt=prompts.get(turn),
+                          at=entry.get('startedAtMs') or entry.get('completedAtMs'))
             cursor=page.get('nextCursor')
             if not cursor: break
     def text(self, value):
@@ -1082,10 +1104,9 @@ class CodexSessionAdapter:
     def write(self, target, message, identity):
         if target is None: self.session.upsert(message,identity)
         else: self.session.subagents.append(target,clip_subagent_message(copy.deepcopy(normalize(message,identity))))
-    def item(self, item, completed=False, timestamp=None, target=None, turn_id=None, history=False, at=None):
+    def item(self, item, completed=False, timestamp=None, target=None, turn_id=None, history=False, at=None, sent_prompt=None):
         """One Codex item into the main transcript, or into the transcript of the child
-        `target`. `turn_id`, `history` and `at` (the record's time) only describe the
-        children an item names; history leaves a child that looks live unknown."""
+        `target`. History leaves a child that looks live unknown."""
         kind=item.get('type'); item_id=item.get('id')
         if not kind or not item_id: return
         stamp=(timestamp/1000 if isinstance(timestamp,(int,float)) and timestamp>100000000000 else timestamp) or time.time()
@@ -1102,9 +1123,24 @@ class CodexSessionAdapter:
         if kind=='userMessage':
             text=''.join(part.get('text','') for part in item.get('content') or [] if part.get('type')=='text')
             text=codex_async_reply_display(text) or text
-            identity=item.get('clientId') or 'codex:'+item_id
-            receipt=self.session.state.get('requests',{}).get(identity)
+            receipts=self.session.state.get('requests',{})
+            client_id=item.get('clientId')
+            # A turn may include other user messages (steers). Without clientId
+            # only an item id already observed for this request proves ownership.
+            if client_id is None and sent_prompt and receipts[sent_prompt['id']].get('runtimeId')==item_id:
+                client_id=sent_prompt['id']
+            receipt=receipts.get(client_id)
             if receipt:
+                expected=receipt.get('turnId') if receipt.get('mode')=='steer' else receipt.get('runtimeTurnId')
+                if (not expected or expected!=turn_id or receipt.get('id')!=client_id
+                        or receipt.get('runtimeId') not in (None,item_id)):
+                    # A conflicting echo must neither rebind the receipt nor take
+                    # the local message's id before its real item arrives.
+                    client_id=receipt=None
+            identity=client_id or 'codex:'+item_id
+            if receipt:
+                if sent_prompt and sent_prompt['id']==client_id:
+                    text=sent_prompt['content'][0]['text']
                 receipt['runtimeId']=item_id
                 if receipt.get('mode')=='steer': receipt.update(status='consumed',error=None)
                 elif receipt.get('status') in ('submitting','submitted','accepted'): receipt['status']='running'
@@ -1298,7 +1334,6 @@ class CodexSessionAdapter:
                         if self.compact_command is not None and params.get('turnId'): self.compact_turn=params['turnId']
                     else: self.settle_compact('completed')
                 key='completedAtMs' if method=='item/completed' else 'startedAtMs'
-                # The turn only places the children an item names in the roster.
                 self.item(params.get('item') or {},method=='item/completed',params.get(key),
                                 turn_id=params.get('turnId') or self.session.state.get('turnId')); self.session.touch(method=='item/completed'); return
             if method=='item/agentMessage/delta':

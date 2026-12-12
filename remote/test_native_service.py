@@ -1059,6 +1059,96 @@ class CodexProtocolTests(unittest.TestCase):
         self.assertEqual(pages[0],{'threadId':'native-thread','sortDirection':'asc','limit':100})
         self.assertEqual(pages[1]['cursor'],'next')
 
+    def test_resume_keeps_sent_image_prompts_across_pages_and_restarts(self):
+        s,fake=self.session()
+        image={'name':'shot.png','mediaType':'image/png','data':base64.b64encode(b'png-bytes').decode()}
+        note={'name':'note.txt','mediaType':'text/plain','data':base64.b64encode(b'notes').decode()}
+        caption='  原文\n[图片: 手写]\n  '
+        prompts=[{'requestId':'mixed','text':caption,'attachments':[note,image]},
+                 {'requestId':'photo','text':'','attachments':[image]}]
+        records=[]
+        for body in prompts:
+            key=body['requestId']; turn='turn-'+key
+            fake.results['turn/start']={'turn':{'id':turn,'status':'inProgress'}}
+            self.assertEqual(s.prompt(body)['status'],'accepted')
+            sent=fake.calls[-1][1]
+            item={'type':'userMessage','id':'item-'+key,'clientId':sent['clientUserMessageId'],'content':sent['input']}
+            if key=='photo':
+                # This echo was observed live. History can omit clientId and return no text.
+                s.codex_adapter.frame(fake,{'method':'item/completed','params':{
+                    'threadId':'native-thread','turnId':turn,'item':item}})
+                item=dict(item,clientId=None,content=[])
+            records.append({'turnId':turn,'item':item})
+            s.codex_adapter.frame(fake,{'method':'turn/completed','params':{
+                'threadId':'native-thread','turn':{'id':turn,'status':'completed'}}})
+        expected=[('mixed',caption+'\n[附件: note.txt]\n[图片: shot.png]'),('photo','[图片: shot.png]')]
+        for _ in range(2):
+            s=broker.Session(json.loads(s.path.read_text()))
+            reader=FakeCodex()
+            reader.results['thread/items/list']=[{'data':records[:1],'nextCursor':'more'},{'data':records[1:]}]
+            with patch.object(broker,'CodexAppServer',return_value=reader):
+                s.codex_adapter.ensure(True)
+            self.assertEqual([(m['id'],m['content'][0]['text']) for m in s.snapshot()['messages']],expected)
+            self.assertEqual(s.snapshot(turns=1)['messages'],s.state['messages'][1:])
+            self.assertNotIn(str(broker.ROOT/'attachments'),s.path.read_text())
+            self.assertNotIn(image['data'],s.path.read_text())
+            for body in prompts:
+                receipt=s.prompt(body)
+                self.assertEqual((receipt['status'],receipt['runtimeId']),('completed','item-'+body['requestId']))
+            self.assertNotIn('turn/start',[method for method,_ in reader.calls])
+            # The first resume confirmed the mixed prompt's item id.
+            records[0]['item']={'type':'userMessage','id':'item-mixed','content':[
+                {'type':'image','url':'data:image/png;base64,'+image['data']}]}
+
+    def test_resume_requires_consistent_turn_and_user_item_ids(self):
+        image={'name':'private.png','mediaType':'image/png','data':base64.b64encode(b'png').decode()}
+        for runtime,turn,client,item_id in [
+                (None,'turn-native',None,'request'), ('u','turn-native',None,'different'),
+                ('u','turn-native','foreign','u'), ('u','turn-native','request','different'),
+                ('u','other-turn','request','u'), ('u','other-turn',None,'u'), ('u',None,'request','u')]:
+            with self.subTest(runtime=runtime,turn=turn,client=client,item=item_id):
+                s,fake=self.session()
+                s.prompt({'requestId':'request','text':'相同原文','attachments':[image]})
+                receipt=s.state['requests']['request']
+                if runtime: receipt['runtimeId']=runtime
+                item={'type':'userMessage','id':item_id,'clientId':client,'content':[
+                    {'type':'text','text':'相同原文'},{'type':'image','url':'data:image/png;base64,AA=='}]}
+                fake.results['thread/items/list']={'data':[{'turnId':turn,'item':item}]}
+                s.codex_adapter.hydrate()
+                self.assertEqual(s.state['messages'][0]['content'],[{'type':'text','text':'相同原文'}])
+                self.assertEqual(receipt.get('runtimeId'),runtime)
+
+    def test_foreign_echo_cannot_claim_a_sent_image_or_hide_its_history(self):
+        s,fake=self.session()
+        s.prompt({'requestId':'mine','text':'一样','attachments':[
+            {'name':'mine.png','mediaType':'image/png','data':base64.b64encode(b'png').decode()}]})
+        item={'type':'userMessage','id':'u','clientId':'mine','content':[{'type':'text','text':'一样'}]}
+        other=dict(item,id='other')
+        for thread,turn,value in [('native-thread','turn-native',item),('child','turn-native',other),
+                                  ('native-thread','other-turn',other)]:
+            s.codex_adapter.frame(fake,{'method':'item/completed','params':{
+                'threadId':thread,'turnId':turn,'item':value}})
+        self.assertEqual(s.state['requests']['mine']['runtimeId'],'u')
+        s.codex_adapter.attached=False
+        fake.results['thread/resume']={'thread':{'id':'other-thread'}}
+        with self.assertRaisesRegex(ValueError,'不匹配的 thread id'):
+            s.codex_adapter.ensure(True)
+        self.assertNotIn('thread/items/list',[method for method,_ in fake.calls])
+        fake.results['thread/resume']={'thread':{'id':'native-thread'}}
+        fake.results['thread/items/list']={'data':[
+            {'turnId':'other-turn','startedAtMs':1000,'item':other},
+            {'turnId':'turn-native','startedAtMs':1000,'item':item}]}
+        s.codex_adapter.ensure(True)
+        self.assertEqual([m['content'][0]['text'] for m in s.state['messages']],['一样','一样\n[图片: mine.png]'])
+
+    def test_resume_takes_plain_text_from_history_even_if_prompt_mentions_an_image(self):
+        s,fake=self.session()
+        s.prompt({'requestId':'plain','text':'[图片: 手写]'})
+        fake.results['thread/items/list']={'data':[{'turnId':'turn-native','item':{
+            'type':'userMessage','id':'u','clientId':'plain','content':[{'type':'text','text':'原生历史'}]}}]}
+        s.codex_adapter.hydrate()
+        self.assertEqual(s.state['messages'][0]['content'],[{'type':'text','text':'原生历史'}])
+
     def test_reasoning_summary_metadata_streams_and_reconciles(self):
         s,fake=self.session(); s.state['turnId']='turn-native'
         s.codex_adapter.frame(fake,{'method':'item/reasoning/summaryPartAdded','params':{
