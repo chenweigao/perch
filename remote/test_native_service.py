@@ -2051,10 +2051,14 @@ class HandlerContractTests(unittest.TestCase):
             self.assertEqual(self.request('/sessions/contract/abort',{'turnId':'one'})[0],200)
             self.assertEqual(self.request('/sessions/contract/queue',{'action':'resume'})[0],200)
             self.assertTrue(self.s.state['stopRequested'])
+            self.assertEqual(json.loads(self.s.path.read_text())['queueResumedAfterStop'],'one')
+            self.assertNotIn('queueResumedAfterStop',self.s.snapshot())
+            self.assertNotIn('queueResumedAfterStop',self.s.snapshot(turns=1))
             self.s.event({'type':'message_end','message':{'role':'assistant','timestamp':1,'stopReason':'aborted','content':[]}})
             self.assertFalse(self.s.drain_queue())
             self.s.event({'type':'agent_end'})
             self.assertTrue(self.s.drain_queue())
+            self.assertNotIn('queueResumedAfterStop',json.loads(self.s.path.read_text()))
         self.assertEqual(self.s.state['requests']['one']['status'],'stopped')
         self.assertEqual([m['id'] for m in self.sent if m['type']=='prompt'],['one','two'])
     def test_first_message_queued_during_stop_also_waits_for_resume(self):
@@ -4005,6 +4009,33 @@ class NextTurnQueueTests(unittest.TestCase):
             restored.process=type('Process',(),{'poll':lambda self:None})()
             self.assertTrue(restored.drain_queue())
         self.assertEqual([m['message'] for m in self.sent],['第一条'])
+    def test_v24_stop_with_an_unpaused_queue_requires_a_fresh_resume(self):
+        # Written by 1bbb3939: pause/resume an empty queue, abort A, enqueue B
+        # before agent_end. queuePaused=false predates the stop.
+        fixture=pathlib.Path(__file__).with_name('fixtures')/'stopped-queue-v24.json'
+        path=self.root/'sessions'/'qa.json'
+        path.parent.mkdir()
+        shutil.copyfile(fixture,path)
+        with patch.object(broker,'SESSIONS',{}):
+            broker.load()
+            s=broker.SESSIONS['qa']
+            disk=json.loads(path.read_text())
+            self.assertTrue(disk['queuePaused'])
+            self.assertEqual(disk['queue'][0]['state'],'parked')
+            self.assertEqual(disk['requests']['B']['status'],'parked')
+            self.assertFalse(s.drain_queue())
+            s.resume_queue()
+            s.pause_queue()
+            self.assertNotIn('queueResumedAfterStop',json.loads(path.read_text()))
+            s.resume_queue()
+            # Restart again after the explicit resume, before the worker runs.
+            broker.load()
+            restored=broker.SESSIONS['qa']
+            restored.send=self.sent.append
+            restored.process=type('Process',(),{'poll':lambda self:None})()
+            self.assertTrue(restored.drain_queue())
+            self.assertFalse(restored.drain_queue())
+            self.assertEqual([(m['id'],m['message']) for m in self.sent],[('B','next')])
     def test_the_queue_keeps_draining_without_a_client(self):
         self.thread_guard.stop()                             # let the real drain thread run
         s=self.session(); s.state['busy']=True

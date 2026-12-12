@@ -2446,6 +2446,7 @@ class Session:
             receipt={'id':request_id,'digest':digest,'text':text}
             receipts[request_id]=receipt
         receipt['status']='submitting'
+        s.pop('queueResumedAfterStop', None)
         s.update(busy=True,error=None,cancelled=False,stopRequested=False,stopAcknowledged=False,
                  updated=time.time(),turnId=request_id,turnState='submitting')
         content=text
@@ -2564,6 +2565,7 @@ class Session:
         s = self.state
         changed = not s.get('queuePaused')
         s['queuePaused'] = True
+        s.pop('queueResumedAfterStop', None)
         for entry in self.queue_entries():
             if not isinstance(entry, dict) or entry.get('state') != 'queued': continue
             entry['state'] = 'parked'
@@ -2586,7 +2588,12 @@ class Session:
             if isinstance(receipt, dict) and receipt.get('status') == 'parked':
                 receipt['status'] = 'queued'; receipt.pop('error', None)
             changed = True
-        if changed: self.touch(True)
+        if changed:
+            # Persist consent with the queue, even if the stop is still in
+            # flight and the adapter needs stopRequested until it settles.
+            if s.get('stopRequested') and s.get('turnId') and self.queue_entries():
+                s['queueResumedAfterStop'] = s['turnId']
+            self.touch(True)
         self.ensure_drain()
 
     def cancel_queued(self, request_id):
@@ -3105,7 +3112,7 @@ class Session:
         paged = turns is not None or start is not None or before is not None
         if not paged:
             if revision == str(self.state['revision']): return {'unchanged':True}
-            s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','subagentRoster')})
+            s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','subagentRoster','queueResumedAfterStop')})
             s['permission']=permission_capability(self.state)
             s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
             if s.get('partial'): s['messages'].append(normalize(s.pop('partial'),'live'))
@@ -3133,7 +3140,7 @@ class Session:
         if delta and since == self.state['revision']: return {'unchanged':True}
         # Copy metadata and only the requested page/changed messages. Completed
         # history is neither deep-copied nor serialized for every stream tick.
-        s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','messages','partial','subagentRoster')})
+        s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','messages','partial','subagentRoster','queueResumedAfterStop')})
         s['permission']=permission_capability(self.state)
         s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
         if delta:
@@ -3157,6 +3164,11 @@ def load():
         # record what was waiting before the list is cleared.
         restored.record_expired_interactions('服务重启')
         s['interactions']=[]
+        # Older bridges could enqueue after abort without pausing. Even an
+        # explicit queuePaused=false may come from before that stop.
+        if (s.get('stopRequested') and restored.queue_entries() and not s.get('queuePaused')
+                and (not s.get('turnId') or s.get('queueResumedAfterStop') != s['turnId'])):
+            restored.pause_queue('已停止，排队消息未发送')
         restored.persist(); SESSIONS[s['id']]=restored
         for receipt in s.get('requests',{}).values():
             if receipt['status'] in ('submitting','submitted','accepted','running'): receipt['status']='unknown'
