@@ -619,7 +619,7 @@ final class NativeAgentConnection {
         let suffix: String
         if let current = snapshot, current.id == id {
             if let window = current.history {
-                suffix = "?start=\(window.start)&epoch=\(window.epoch)&revision=\(current.revision)"
+                suffix = "?start=\(window.start)&epoch=\(window.epoch)&revision=\(current.deltaRevision)"
             } else { suffix = "?revision=\(current.revision)" }
         } else if let window = historyWindows[id] {
             suffix = "?start=\(window.start)&epoch=\(window.epoch)&turns=50"
@@ -709,8 +709,14 @@ final class NativeAgentConnection {
         guard let joined = pending, token == selectionGeneration, connectionToken == generation, id == selectedID,
               let latest = snapshot else { return }
         pending = nil
-        snapshot = try latest.prepending(joined)
-        if let expanded = snapshot?.history { historyWindows[id] = (expanded.start, expanded.epoch) }
+        let expanded = try latest.prepending(joined)
+        snapshot = expanded
+        if let window = expanded.history { historyWindows[id] = (window.start, window.epoch) }
+        if expanded.deltaRevision < expanded.revision {
+            // The watch may already have reported the last edit.
+            nextIdleSnapshotRefresh = .distantPast
+            wakePolling()
+        }
     }
 
     // MARK: Subagents (bridge protocol 7)
