@@ -1,0 +1,40 @@
+name: Tmp frames positive control
+
+# One-off evidence run: does the Instruments app-hitch table report a known
+# 120 ms main-thread stall on this runner? Not part of any PR diff.
+on:
+  push:
+    branches: [fix/frames-positive-control-20261212]
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    name: Instruments frames positive control
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Restore the exact acceptance fixture
+        id: acceptance-fixture-cache
+        uses: actions/cache@v4
+        with:
+          path: build/Perch Acceptance.app
+          key: ${{ runner.os }}-${{ runner.arch }}-xcode-27-acceptance-fixture-v1-${{ hashFiles('Sources/**', 'Package.swift', 'Package.resolved', 'patches/**', 'Resources/Info.plist', 'Resources/Highlight/**', 'Resources/Localization/**', 'scripts/build.sh', 'scripts/build-native-acceptance.sh', 'scripts/prepare-highlight.sh') }}
+      - if: steps.acceptance-fixture-cache.outputs.cache-hit != 'true'
+        run: python3 scripts/check-functional.py macos --group native-build --output .local/functional-native-build
+      - name: Record the frames capture with a known 120 ms stall
+        run: python3 scripts/run-native-acceptance.py --output .local/frames-positive --capture frames --positive-control
+      - name: Retain the capture and its exported tables
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: frames-positive-control
+          path: .local/frames-positive/
+          include-hidden-files: true
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
