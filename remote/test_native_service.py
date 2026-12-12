@@ -1149,6 +1149,43 @@ class CodexProtocolTests(unittest.TestCase):
         s.codex_adapter.hydrate()
         self.assertEqual(s.state['messages'][0]['content'],[{'type':'text','text':'原生历史'}])
 
+    def test_failed_history_page_keeps_saved_messages_and_retries_before_sending(self):
+        s,fake=self.session()
+        s.prompt({'requestId':'image','text':'原文','attachments':[
+            {'name':'shot.png','mediaType':'image/png','data':base64.b64encode(b'png').decode()}]})
+        with patch.object(s,'ensure_drain'):
+            s.prompt({'requestId':'next','text':'继续','queue':True})
+        reply={'type':'agentMessage','id':'reply','text':'答案'}
+        s.codex_adapter.frame(fake,{'method':'item/completed','params':{
+            'threadId':'native-thread','turnId':'turn-native','item':reply}})
+        s.codex_adapter.frame(fake,{'method':'turn/completed','params':{
+            'threadId':'native-thread','turn':{'id':'turn-native','status':'completed'}}})
+        s.codex_adapter.attached=False
+        before=s.snapshot(turns=25)
+        # A partial read must not bind the receipt to an item from a discarded page.
+        user={'type':'userMessage','id':'partial','clientId':'image','content':[]}
+        fake.results['thread/items/list']={'data':[{'turnId':'turn-native','item':user}],'nextCursor':'more'}
+        request=fake.request
+        def fail_second_page(method,params):
+            if params.get('cursor')=='more': raise ValueError('second page unavailable')
+            return request(method,params)
+        with patch.object(fake,'request',side_effect=fail_second_page):
+            self.assertFalse(s.drain_queue())
+        saved=json.loads(s.path.read_text())
+        self.assertEqual(saved['messages'],before['messages'])
+        self.assertEqual(s.snapshot(turns=25)['history'],before['history'])
+        self.assertNotIn('runtimeId',saved['requests']['image'])
+        self.assertFalse(s.codex_adapter.attached)
+        fake.results['thread/items/list']=[{'data':[{'turnId':'turn-native','item':dict(user,id='confirmed')}],
+                                            'nextCursor':'more'},
+                                           {'data':[{'turnId':'turn-native','item':reply}]}]
+        fake.results['turn/start']={'turn':{'id':'next-turn','status':'inProgress'}}
+        with patch.object(s,'ensure_drain'): s.resume_queue()
+        self.assertTrue(s.drain_queue())
+        self.assertEqual([m['content'][0]['text'] for m in s.state['messages']],['原文\n[图片: shot.png]','答案','继续'])
+        self.assertEqual(s.state['requests']['image']['runtimeId'],'confirmed')
+        self.assertEqual([p['clientUserMessageId'] for method,p in fake.calls if method=='turn/start'],['image','next'])
+
     def test_reasoning_summary_metadata_streams_and_reconciles(self):
         s,fake=self.session(); s.state['turnId']='turn-native'
         s.codex_adapter.frame(fake,{'method':'item/reasoning/summaryPartAdded','params':{

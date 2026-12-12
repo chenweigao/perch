@@ -986,8 +986,8 @@ class CodexSessionAdapter:
                 params=self.open_params() | {'threadId':self.session.state['resume'],'excludeTurns':True}
                 result=self.client.request('thread/resume',params)
                 self.apply_thread(result)
-                self.attached=True
                 self.hydrate()
+                self.attached=True
                 self.session.touch(True)
         return self.client
     def start_thread(self):
@@ -1054,19 +1054,25 @@ class CodexSessionAdapter:
                 prompts[turn]=message
         return prompts
     def hydrate(self):
-        prompts=self.sent_image_prompts()
-        self.session.state['messages']=[]; self.session.reset_history_index(); self.parts={}; self.outputs={}
-        cursor=None
+        # A failed read can be followed by a durable error update. Finish paging
+        # before replacing history, binding receipts or registering children.
+        items=[]; cursor=None
         while True:
             params={'threadId':self.session.state['resume'],'sortDirection':'asc','limit':100}
             if cursor: params['cursor']=cursor
             page=self.client.request('thread/items/list',params)
-            for entry in page.get('data') or []:
-                turn=entry.get('turnId')
-                self.item(entry.get('item') or {},True,turn_id=turn,history=True,sent_prompt=prompts.get(turn),
-                          at=entry.get('startedAtMs') or entry.get('completedAtMs'))
+            for entry in page['data']:
+                item=entry['item']
+                if item.get('type')=='userMessage':
+                    # Discard image inputs before buffering the next page.
+                    item=dict(item,content=[p for p in item.get('content') or [] if p.get('type')=='text'])
+                items.append((item,entry.get('turnId'),entry.get('startedAtMs') or entry.get('completedAtMs')))
             cursor=page.get('nextCursor')
             if not cursor: break
+        prompts=self.sent_image_prompts()
+        self.session.state['messages']=[]; self.session.reset_history_index(); self.parts={}; self.outputs={}
+        for item,turn,at in items:
+            self.item(item,True,turn_id=turn,history=True,sent_prompt=prompts.get(turn),at=at)
     def text(self, value):
         if value is None: return ''
         if isinstance(value,str): return value
