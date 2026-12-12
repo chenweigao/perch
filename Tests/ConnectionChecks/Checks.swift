@@ -474,6 +474,7 @@ struct ConnectionChecks {
         try await checkSendFailureIsolation()
         try await checkFailedTurnUnblocksQueue()
         try await checkInterruptedReceiptUnblocksQueue()
+        try await checkMissingPromptReceipt()
         try await checkCodexQueueRestart()
         try await checkImmediateSelection()
         try await checkSelectionRetry()
@@ -1056,6 +1057,62 @@ struct ConnectionChecks {
         precondition(client.actionError == "B's own message", "A send failure must not replace B's feedback")
         precondition(client.queue.message(message.id)?.text == "Keep this instruction")
         print("PASS: native send failure stays with its queued message across selection changes")
+    }
+
+    @MainActor
+    static func checkMissingPromptReceipt() async throws {
+        let fixture = TransportFixture()
+        fixture.sessions["a"]?["provider"] = "codex"
+        var posts: [String] = [], queries: [String] = []
+        let client = NativeAgentConnection(host: SSHHost(name: "Missing receipt", destination: "fixture")) { path, body in
+            // The original POST can reach the bridge after several receipt reads.
+            if path.hasSuffix("/prompt") {
+                posts.append(body!["requestId"].string!)
+                throw WorkbenchError("response lost")
+            }
+            if path.contains("/requests/") { queries.append(path) }
+            return try await fixture.request(path, body)
+        }
+        defer { client.disconnect() }
+        try await client.refresh(); client.select("a")
+        await settle { client.snapshot?.id == "a" }
+        client.drafts["a"] = "Only once"; client.send()
+        await settle { !client.sending && posts.count == 1 }
+        let id = posts[0]
+        for _ in 0..<3 {
+            try await client.refresh()
+            guard let pending = client.queue.message(id), case .unknown = pending.state else {
+                preconditionFailure("A missing receipt cannot establish rejection")
+            }
+            client.restoreFailed(pending)
+            precondition(client.drafts["a"] == "" && client.queue.exitWarningCount == 1)
+        }
+        precondition(queries == Array(repeating: "/sessions/a/requests/\(id)", count: 3))
+        fixture.receipts[id] = "running"
+        try await client.refresh()
+        client.dismissUnconfirmedPrompt(id)
+        precondition(client.queue.message(id)?.state == .running)
+        fixture.receipts[id] = "completed"
+        try await client.refresh()
+        precondition(client.queue.allItems.isEmpty && posts == [id])
+
+        // A permanently missing receipt can be dismissed without sending a
+        // later draft. Retrying instead must keep the original request key.
+        client.drafts["a"] = "Another prompt"; client.send()
+        await settle { !client.sending && posts.count == 2 }
+        let missing = posts[1]
+        try await client.refresh()
+        client.retry(missing)
+        await settle { !client.sending && posts.count == 3 }
+        precondition(posts[2] == missing)
+        try await client.refresh()
+        let session = client.reference("a")!
+        client.queue.enqueue("Later", for: session, mode: .nextTurn, id: "later")
+        client.dismissUnconfirmedPrompt(missing)
+        try await client.refresh()
+        precondition(client.queue.message(missing) == nil && client.queue.hasResumableMessages(for: session))
+        precondition(client.queue.message("later")?.state == .draftQueued && posts.count == 3)
+        print("PASS: missing prompt receipts keep the original request queryable without replay or draft restoration")
     }
 
     /// A turn that fails after the prompt was recorded must not leave the queue
