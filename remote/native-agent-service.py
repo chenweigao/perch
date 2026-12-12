@@ -2423,14 +2423,14 @@ class Session:
             receipt=receipts[request_id]
             if receipt['digest']!=digest: raise ValueError('requestId 已用于另一条消息')
             return copy.deepcopy(receipt)
-        if s['busy'] and body.get('queue'):
-            # A turn is running. `queue` asks for the message to wait in this session's
-            # own persisted queue instead of being refused, so it is delivered in order
-            # when the turn settles — even if the client that queued it has exited.
+        # The next turn already belongs to the queue head, even if a new
+        # prompt takes LOCK before the drain thread does after a resume.
+        busy = s['busy'] or (not s.get('queuePaused') and bool(self.queue_entries()))
+        if busy and body.get('queue'):
             if s['archived']: raise ValueError('会话已归档')
             if not text.strip() and not attachments: raise ValueError('消息不能为空')
             return self.enqueue(request_id,text,digest,self.store_attachments(request_id,attachments) if attachments else [])
-        if s['busy'] or s['archived']: raise ValueError('会话正在运行或已归档')
+        if busy or s['archived']: raise ValueError('会话正在运行或已归档')
         if not text.strip() and not attachments: raise ValueError('消息不能为空')
         return self.start_turn(request_id,text,digest,self.store_attachments(request_id,attachments) if attachments else [])
 
@@ -2547,6 +2547,9 @@ class Session:
         s = self.state
         entries = s.setdefault('queue', [])
         if not isinstance(entries, list): s['queue'] = entries = []
+        # A stop with no waiting messages had no queue to pause. A first
+        # message arriving before the turn settles still needs a resume.
+        if not entries and s.get('stopRequested'): s['queuePaused'] = True
         entries.append({'id': request_id, 'digest': digest, 'text': text, 'attachments': stored,
                         'queuedAt': time.time(), 'state': 'queued'})
         receipt = {'id': request_id, 'digest': digest, 'text': text, 'status': 'queued', 'mode': 'queue'}
@@ -2613,7 +2616,9 @@ class Session:
         s = self.state
         entries = self.queue_entries()
         if self.deleted or s.get('queuePaused') or not entries: return False
-        if s['busy'] or s['archived'] or s.get('stopRequested'): return False
+        # busy covers the wait for the terminal event. stopRequested belongs
+        # to that turn and stays set until start_turn starts the next one.
+        if s['busy'] or s['archived']: return False
         entry = entries[0]
         if not isinstance(entry, dict) or entry.get('state') != 'queued': return False
         s['queue'] = entries[1:]
@@ -2650,9 +2655,11 @@ class Session:
                 # A message that went out leaves the session busy; the next pass waits
                 # for the turn to settle rather than spinning on it.
                 if self.drain_queue(): continue
-                if self.deleted or self.state.get('queuePaused') or not self.queue_entries(): break
+                if self.deleted or self.state.get('queuePaused') or not self.queue_entries():
+                    # A concurrent resume must see that it needs a new worker.
+                    self.drain_thread = None
+                    return
             with WATCH: WATCH.wait(0.25)
-        self.drain_thread = None
 
     def launch(self):
         s = self.state
@@ -3440,11 +3447,10 @@ class Handler(BaseHTTPRequestHandler):
                                         else: raise ValueError('会话尚未完成握手，请稍候')
                                 else:
                                     s.send({'type':'abort','turnId':body['turnId']})
-                                s.state['stopRequested']=True; s.touch(True)
-                                # A stop parks whatever was waiting for the next turn:
-                                # the text is kept, nothing is sent, and nothing resumes
-                                # on its own.
+                                # Persist the pause before recording the stop so a
+                                # restart cannot drain a queue we just stopped.
                                 if s.queue_entries(): s.pause_queue('已停止，排队消息未发送')
+                                s.state['stopRequested']=True; s.touch(True)
                         elif action=='answer':
                             if 'planRevision' in body:
                                 s.answer_plan(body)

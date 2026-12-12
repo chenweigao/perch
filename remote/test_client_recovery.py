@@ -109,6 +109,34 @@ class ClientRecoveryTests(unittest.TestCase):
         self.assertEqual(self.request(reconnected, self.path + "/prompt", body)[1]["status"], "completed")
         self.assertEqual(len(self.commands("prompt")), 1)
 
+    def test_reconnect_and_resume_delivers_the_parked_prompt_once(self):
+        self.assertEqual(self.request(self.a, self.path + "/prompt", {
+            "text": "wait for stop", "requestId": "A"})[0], 200)
+        self.until(lambda: self.snapshot(self.a)["turnState"] == "running", "first turn")
+        queued = {"text": "complete while disconnected", "requestId": "B", "queue": True}
+        self.assertEqual(self.request(self.a, self.path + "/prompt", queued)[1]["status"], "queued")
+        self.assertEqual(self.request(self.a, self.path + "/abort", {"turnId": "A"})[0], 200)
+        self.a.close()
+        self.until(lambda: self.snapshot(self.b)["turnState"] == "stopped", "stop acknowledgement")
+        stopped = self.snapshot(self.b)
+        self.assertFalse(stopped["busy"])
+        self.assertTrue(stopped["queuePaused"])
+        self.assertEqual(stopped["queue"][0]["state"], "parked")
+        self.assertEqual(self.request(self.b, self.path + "/requests/B")[1]["status"], "parked")
+        self.assertEqual([m["id"] for m in self.commands("prompt")], ["A"])
+
+        for _ in range(2):
+            self.assertEqual(self.request(self.b, self.path + "/queue", {"action": "resume"})[0], 200)
+        self.b.close()
+        reconnected = self.client()
+        self.until(lambda: self.request(reconnected, self.path + "/requests/B")[1]["status"] == "running",
+                   "resumed prompt")
+        self.assertEqual(self.snapshot(reconnected)["queue"], [])
+        (self.root / "release").touch()
+        self.until(lambda: not self.snapshot(reconnected)["busy"], "resumed completion")
+        self.assertEqual(self.request(reconnected, self.path + "/prompt", queued)[1]["status"], "completed")
+        self.assertEqual([m["id"] for m in self.commands("prompt")], ["A", "B"])
+
     def test_second_client_answers_approval_and_stops_only_current_turn(self):
         self.assertEqual(self.request(self.a, self.path + "/prompt", {
             "text": "ask before completing", "requestId": "approval-turn"})[0], 200)
