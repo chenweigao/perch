@@ -1323,6 +1323,26 @@ class CodexHandlerContractTests(unittest.TestCase):
             with patch.object(broker,'CodexAppServer',return_value=replacement):
                 self.assertTrue(self.s.drain_queue())
             self.assertEqual([p['clientUserMessageId'] for m,p in replacement.calls if m=='turn/start'],['X'])
+    def test_finished_compaction_notifications_cannot_release_the_next_turn(self):
+        path='/sessions/native-thread/'
+        self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+        self.compact_frames('old')
+        self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+        with patch.object(broker.threading,'Thread'):
+            self.assertEqual(self.request(path+'prompt',{'requestId':'X','text':'next','queue':True})[1]['status'],'queued')
+            for method in ('item/started','item/completed','thread/compacted'):
+                params={'threadId':'native-thread','turnId':'old'}
+                if method!='thread/compacted': params['item']={'type':'contextCompaction','id':'compact-item'}
+                self.s.codex_adapter.frame(self.fake,{'method':method,'params':params})
+                self.assertEqual(self.s.state['commandResult']['status'],'running',method)
+                self.assertFalse(self.s.drain_queue(),method)
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/started','params':{'turn':{'id':'new','status':'inProgress'}}})
+            self.assertEqual(self.request(path+'abort',{'turnId':'new'})[0],200)
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{'turn':{'id':'new','status':'interrupted'}}})
+            self.assertEqual(self.s.state['commandResult']['status'],'failed')
+            self.assertEqual([p['turnId'] for m,p in self.fake.calls if m=='turn/interrupt'],['new'])
+            self.assertEqual(self.request(path+'requests/X')[1]['status'],'parked')
+            self.assertFalse(self.s.drain_queue())
     def test_codex_compact_can_fail_before_started_without_changing_the_previous_receipt(self):
         path='/sessions/native-thread/'
         def finish(turn,status):

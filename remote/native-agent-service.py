@@ -1262,6 +1262,7 @@ class CodexSessionAdapter:
             if method=='thread/compacted':
                 # Deprecated completion signal; current versions send a
                 # contextCompaction item instead, which settles the command there.
+                if params.get('turnId') in self.finished_compactions: return
                 if self.compact_command is not None and params.get('turnId'): self.compact_turn=params['turnId']
                 self.settle_compact('completed'); self.session.touch(True); return
             if method in ('turn/started','turn/completed'):
@@ -1309,6 +1310,7 @@ class CodexSessionAdapter:
                 self.session.touch(True); return
             if method in ('item/started','item/completed'):
                 if (params.get('item') or {}).get('type') == 'contextCompaction':
+                    if params.get('turnId') in self.finished_compactions: return
                     if method=='item/started':
                         self.session.state['context'] = None
                         if self.compact_command is not None and params.get('turnId'): self.compact_turn=params['turnId']
