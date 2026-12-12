@@ -1090,9 +1090,9 @@ final class NativeAgentConnection {
     }
     func dismissUnconfirmedPrompt(_ id: String) {
         guard let message = queue.message(id), message.mode != .steer, case .unknown = message.state else { return }
-        // Removing the local record must not submit anything waiting behind it.
+        // A new send lifts the pause, so park older drafts until explicit resume.
         if queue.items(for: message.session).contains(where: { $0.state == .draftQueued }) {
-            queue.pause(message.session)
+            queue.pauseForStop(message.session)
         }
         queue.markDelivered(id)
     }

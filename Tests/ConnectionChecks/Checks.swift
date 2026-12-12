@@ -1064,11 +1064,12 @@ struct ConnectionChecks {
         let fixture = TransportFixture()
         fixture.sessions["a"]?["provider"] = "codex"
         var posts: [String] = [], queries: [String] = []
+        var dropPromptResponses = true
         let client = NativeAgentConnection(host: SSHHost(name: "Missing receipt", destination: "fixture")) { path, body in
             // The original POST can reach the bridge after several receipt reads.
             if path.hasSuffix("/prompt") {
                 posts.append(body!["requestId"].string!)
-                throw WorkbenchError("response lost")
+                if dropPromptResponses { throw WorkbenchError("response lost") }
             }
             if path.contains("/requests/") { queries.append(path) }
             return try await fixture.request(path, body)
@@ -1111,7 +1112,25 @@ struct ConnectionChecks {
         client.dismissUnconfirmedPrompt(missing)
         try await client.refresh()
         precondition(client.queue.message(missing) == nil && client.queue.hasResumableMessages(for: session))
-        precondition(client.queue.message("later")?.state == .draftQueued && posts.count == 3)
+        precondition(client.queue.message("later")?.state == .stoppedBeforeDelivery && posts.count == 3)
+
+        // A new send after reconnect only authorizes the new prompt.
+        client.disconnect()
+        client.ensureOverride = fixture.ensureData
+        await client.connectOnceForCheck()
+        try await client.refresh()
+        precondition(client.online && posts.count == 3)
+        dropPromptResponses = false
+        fixture.promptReceiptStatus = "completed"
+        client.drafts["a"] = "Independent"; client.send()
+        let fresh = client.queue.items(for: session).last!.id
+        await settle { !client.sending }
+        precondition(posts.count == 4 && posts.last == fresh && fresh != "later")
+        precondition(client.queue.message("later")?.state == .stoppedBeforeDelivery)
+        precondition(client.queue.hasResumableMessages(for: session))
+        client.resumeQueue(session)
+        await settle { !client.sending }
+        precondition(posts.count == 5 && posts.last == "later" && client.queue.allItems.isEmpty)
         print("PASS: missing prompt receipts keep the original request queryable without replay or draft restoration")
     }
 
