@@ -1309,6 +1309,82 @@ class CodexHandlerContractTests(unittest.TestCase):
         self.s.state['busy']=True
         self.assertEqual(self.request('/sessions/native-thread/command',{'name':'compact'})[0],400)
         self.assertNotIn(('thread/compact/start',{'threadId':'native-thread'}),self.fake.calls)
+    def test_codex_compact_reserves_the_turn_until_started_or_disconnected(self):
+        path='/sessions/native-thread/'
+        self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+        prompt={'requestId':'X','text':'next'}
+        with patch.object(broker.threading,'Thread'):
+            self.assertEqual(self.request(path+'prompt',prompt)[0],400)
+            self.assertEqual(self.request(path+'prompt',dict(prompt,queue=True))[1]['status'],'queued')
+            self.assertFalse(self.s.drain_queue())
+            self.s.codex_adapter.exit(self.fake,'disconnected')
+            self.assertEqual(self.s.state['commandResult']['status'],'unknown')
+            replacement=FakeCodex()
+            with patch.object(broker,'CodexAppServer',return_value=replacement):
+                self.assertTrue(self.s.drain_queue())
+            self.assertEqual([p['clientUserMessageId'] for m,p in replacement.calls if m=='turn/start'],['X'])
+    def test_codex_compact_can_fail_before_started_without_changing_the_previous_receipt(self):
+        path='/sessions/native-thread/'
+        def finish(turn,status):
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{'turn':{'id':turn,'status':status}}})
+        self.assertEqual(self.request(path+'prompt',{'requestId':'T','text':'first'})[0],200)
+        finish('turn-native','completed')
+        for status in ('interrupted','failed'):
+            self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+            finish('compact-'+status,status)
+            self.assertEqual(self.s.state['commandResult']['status'],'failed')
+            self.assertFalse(self.s.state['busy'])
+            self.assertEqual(self.request(path+'requests/T')[1]['status'],'completed')
+        self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+        self.s.codex_adapter.frame(self.fake,{'method':'turn/started','params':{'turn':{'id':'compact-interrupted'}}})
+        self.assertFalse(self.s.state['busy'])
+        self.compact_frames()
+        self.assertEqual(self.s.state['commandResult']['status'],'completed')
+        self.assertEqual(self.s.summary()['completed'],1)
+    def test_codex_compact_after_stop_can_be_stopped_and_parks_the_resumed_queue(self):
+        path='/sessions/native-thread/'
+        def stop(turn):
+            return self.request(path+'abort',{'turnId':turn})[0]
+        def started(turn):
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/started','params':{'turn':{'id':turn,'status':'inProgress'}}})
+        with patch.object(broker.threading,'Thread'):
+            self.assertEqual(self.request(path+'prompt',{'requestId':'T','text':'first'})[0],200)
+            self.assertEqual(self.request(path+'prompt',{'requestId':'X','text':'next','queue':True})[1]['status'],'queued')
+            self.assertEqual(stop('turn-native'),200)
+            started('turn-native')  # the start notification can follow the interrupt
+            self.assertEqual(stop('turn-native'),200)
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{
+                'turn':{'id':'turn-native','status':'interrupted'}}})
+            self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+            started('compact-turn')
+            self.assertEqual(self.request(path+'queue',{'action':'resume'})[0],200)
+            self.assertEqual(stop('turn-native'),400)
+            self.assertEqual(stop('compact-turn'),200)
+            started('compact-turn')
+            self.assertEqual(stop('compact-turn'),200)
+            self.assertEqual([p['turnId'] for m,p in self.fake.calls if m=='turn/interrupt'],['turn-native','compact-turn'])
+            self.compact_frames()
+            self.assertTrue(self.s.summary()['queuePaused'])
+            self.assertEqual(self.request(path+'requests/X')[1]['status'],'parked')
+            self.assertFalse(self.s.drain_queue())
+            self.assertEqual([p['clientUserMessageId'] for m,p in self.fake.calls if m=='turn/start'],['T'])
+    def test_late_prompt_frames_cannot_take_over_a_compaction(self):
+        path='/sessions/native-thread/'
+        def frame(method,turn,status):
+            self.s.codex_adapter.frame(self.fake,{'method':method,'params':{'turn':{'id':turn,'status':status}}})
+        self.assertEqual(self.request(path+'prompt',{'requestId':'T','text':'first'})[0],200)
+        frame('turn/completed','turn-native','completed')
+        self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+        frame('turn/started','turn-native','inProgress')
+        self.assertFalse(self.s.state['busy'])
+        frame('turn/started','compact-turn','inProgress')
+        frame('turn/started','turn-native','inProgress')
+        frame('turn/completed','turn-native','completed')
+        self.assertEqual(self.s.state['turnId'],'compact-turn')
+        self.assertTrue(self.s.state['busy'])
+        self.assertEqual(self.request(path+'requests/T')[1]['status'],'completed')
+        frame('turn/completed','compact-turn','completed')
+        self.assertEqual(self.s.summary()['completed'],1)
     def test_context_window_failure_names_compact_as_the_way_out(self):
         self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{'turn':{'id':'turn-full','status':'failed',
             'error':{'message':"Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."}}}})

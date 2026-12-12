@@ -959,6 +959,7 @@ class CodexSessionAdapter:
         self.parts = {}; self.outputs = {}; self.interactions = {}
         self.child_parts = {}; self.pending = []; self.backfills = {}
         self.compact_command = None; self.compact_turn = None
+        self.finished_compactions = set()  # Unlike prompts, these have no request receipt.
 
     def open_params(self):
         params={'cwd':self.session.state['cwd']} | codex_permission_params(self.session.state['permissionMode'])
@@ -1263,15 +1264,30 @@ class CodexSessionAdapter:
                 # contextCompaction item instead, which settles the command there.
                 if self.compact_command is not None and params.get('turnId'): self.compact_turn=params['turnId']
                 self.settle_compact('completed'); self.session.touch(True); return
-            if method=='turn/started':
+            if method in ('turn/started','turn/completed'):
                 turn=params.get('turn') or {}; turn_id=turn.get('id')
-                if turn_id: self.session.state['turnId']=turn_id
-                if self.compact_command is not None and self.compact_turn is None: self.compact_turn=turn_id
-                self.session.state['busy']=True; self.session.state['error']=None; self.session.state['updated']=time.time(); self.session.finish('running'); self.session.touch(True); return
-            if method=='turn/completed':
-                turn=params.get('turn') or {}; status=turn.get('status'); error=turn.get('error') or {}
-                compact_turn=self.compact_turn is not None and self.compact_turn==turn.get('id')
-                if compact_turn: self.compact_turn=None
+                s=self.session.state
+                # A late frame from another turn cannot replace or finish the live one.
+                if s['busy'] and s.get('turnId') and turn_id and turn_id!=s['turnId']: return
+                if not s['busy'] and turn_id:
+                    # A finished turn must not claim a pending /compact.
+                    if turn_id==s.get('turnId') or turn_id in self.finished_compactions: return
+                    if any(r.get('runtimeTurnId')==turn_id for r in s.get('requests',{}).values()): return
+                    # Compaction bypasses start_turn and can fail before started.
+                    # A delayed started for the live turn must keep its stop.
+                    if self.compact_command is not None and self.compact_turn is None: self.compact_turn=turn_id
+                    if method=='turn/started' or self.compact_turn==turn_id:
+                        s.pop('queueResumedAfterStop',None)
+                        s.update(turnId=turn_id,error=None,cancelled=False,stopRequested=False,stopAcknowledged=False)
+                if method=='turn/started':
+                    if not turn_id: return
+                    s.update(turnId=turn_id,busy=True,error=None,updated=time.time())
+                    self.session.finish('running'); self.session.touch(True); return
+                status=turn.get('status'); error=turn.get('error') or {}
+                compact_turn=self.compact_turn is not None and self.compact_turn==turn_id
+                if compact_turn:
+                    self.finished_compactions.add(turn_id)
+                    self.compact_turn=None
                 # Children run their own turns, so their pending requests stay; an
                 # async question is not turn-bound either and waits for its reply.
                 self.session.state['busy']=False; self.session.state['updated']=time.time()
@@ -1420,6 +1436,7 @@ class CodexSessionAdapter:
             self.client=None; self.attached=False
             if self.session.deleted or not failure: return
             self.session.state['error']=failure
+            self.settle_compact('unknown',failure)
             if self.session.state['busy']:
                 self.session.finish('unknown'); self.session.state['busy']=False
             # Children ran inside that app-server and ended with it, unobserved.
@@ -2425,7 +2442,8 @@ class Session:
             return copy.deepcopy(receipt)
         # The next turn already belongs to the queue head, even if a new
         # prompt takes LOCK before the drain thread does after a resume.
-        busy = s['busy'] or (not s.get('queuePaused') and bool(self.queue_entries()))
+        busy = (s['busy'] or self.codex_adapter.compact_command is not None
+                or (not s.get('queuePaused') and bool(self.queue_entries())))
         if busy and body.get('queue'):
             if s['archived']: raise ValueError('会话已归档')
             if not text.strip() and not attachments: raise ValueError('消息不能为空')
@@ -2623,9 +2641,8 @@ class Session:
         s = self.state
         entries = self.queue_entries()
         if self.deleted or s.get('queuePaused') or not entries: return False
-        # busy covers the wait for the terminal event. stopRequested belongs
-        # to that turn and stays set until start_turn starts the next one.
-        if s['busy'] or s['archived']: return False
+        # Acknowledged /compact owns the turn even before turn/started names it.
+        if s['busy'] or s['archived'] or self.codex_adapter.compact_command is not None: return False
         entry = entries[0]
         if not isinstance(entry, dict) or entry.get('state') != 'queued': return False
         s['queue'] = entries[1:]
