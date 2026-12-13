@@ -17,7 +17,7 @@ if ! git -C "$math_checkout" apply --reverse --check "$math_patch" 2>/dev/null; 
 fi
 # Swift 6.4's SwiftBuild backend stamps the deployment target as the linked SDK,
 # which disables the native floating sidebar. Native preserves the actual SDK.
-swift build --build-system native --configuration "$configuration"
+swift build --build-system native --configuration "$configuration" "$@"
 bin_dir="$(swift build --build-system native --configuration "$configuration" --show-bin-path)"
 app_dir="${WORKBENCH_APP_DIR:-$PWD/build/Perch.app}"
 rm -rf "$app_dir"
