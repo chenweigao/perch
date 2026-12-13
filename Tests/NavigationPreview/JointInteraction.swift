@@ -33,6 +33,7 @@ struct JointInteractionPreview: View {
     @StateObject private var model = JointInteractionModel()
     @State private var follow = true
     @State private var error = ""
+    @State private var conversationScroll = ConversationScrollController()
     var body: some View {
         VStack(spacing: 8) {
             HStack {
@@ -47,26 +48,26 @@ struct JointInteractionPreview: View {
                 .font(.caption).foregroundStyle(.secondary)
             let session = model.selected
             let key = "joint-\(session)"
-            ScrollViewReader { proxy in
-                ConversationScrollView(onScroll: {
+            Group {
+                ConversationScrollView(controller: conversationScroll, onScroll: {
                     follow = $0; ConversationReadingMemory.shared.following[key] = $0
                 }, onContentSizeChange: {
-                    if ConversationReadingMemory.shared.following[key] ?? true { proxy.scrollTo("bottom", anchor: .bottom) }
+                    if ConversationReadingMemory.shared.following[key] ?? true { conversationScroll.scrollTo("bottom", anchor: .bottom) }
                 }) {
                     ConversationTranscript(messages: model.messages, sessionId: key,
                                            isRunning: session == 0 && model.streaming, memoryKey: key)
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: 1).conversationScrollAnchor("bottom")
                 }.frame(height: 600)
                     .overlay(alignment: .bottom) {
                         ReturnToLatestButton(isVisible: !follow, hasNewReply: session == 0 && model.step > 0) {
                             follow = true; ConversationReadingMemory.shared.following[key] = true
-                            proxy.scrollTo("bottom", anchor: .bottom)
+                            conversationScroll.scrollTo("bottom", anchor: .bottom)
                         }
                     }
                     .task(id: session) {
                         follow = ConversationReadingMemory.shared.following[key] ?? true
                         await Task.yield()
-                        if !Task.isCancelled && follow { proxy.scrollTo("bottom", anchor: .bottom) }
+                        if !Task.isCancelled && follow { conversationScroll.scrollTo("bottom", anchor: .bottom) }
                     }
             }
             MessageComposer(text: Binding(get: { model.drafts[session] }, set: { model.drafts[session] = $0 }),

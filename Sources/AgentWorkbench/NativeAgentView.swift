@@ -10,6 +10,7 @@ struct NativeAgentView: View {
     @State private var appActive = NSApp.isActive
     @State private var follow = true
     @State private var activityReview = 0
+    @State private var conversationScroll = ConversationScrollController()
     private var displayedResultKey: String? {
         guard appActive, follow, connection.online,
               let snapshot = connection.snapshot, snapshot.id == connection.selectedID,
@@ -102,9 +103,9 @@ struct NativeAgentView: View {
         VStack(spacing: 0) {
             let readingKey = "\(connection.host.id):native:\(s.id)"
             let waitingRequest = TurnRequest.native(s.interactions)
-            ScrollViewReader { proxy in
-                ConversationScrollView(showsScrollIndicator: !follow, hasOlderHistory: s.hasOlder, onScroll: { guard isCurrent(s) else { return }; if follow || $0 { ConversationReadingMemory.shared.seenRevision[readingKey] = String(s.revision) }; follow = $0; ConversationReadingMemory.shared.following[readingKey] = $0 }, onContentSizeChange: {
-                    if isCurrent(s), ConversationReadingMemory.shared.following[readingKey] ?? true { proxy.scrollTo("bottom", anchor: .bottom) }
+            Group {
+                ConversationScrollView(showsScrollIndicator: !follow, hasOlderHistory: s.hasOlder, controller: conversationScroll, onScroll: { guard isCurrent(s) else { return }; if follow || $0 { ConversationReadingMemory.shared.seenRevision[readingKey] = String(s.revision) }; follow = $0; ConversationReadingMemory.shared.following[readingKey] = $0 }, onContentSizeChange: {
+                    if isCurrent(s), ConversationReadingMemory.shared.following[readingKey] ?? true { conversationScroll.scrollTo("bottom", anchor: .bottom) }
                 }, onNearTop: {
                     // Load earlier pages only for a reader who scrolled up; an
                     // open session following the tail must not fetch eagerly.
@@ -117,7 +118,7 @@ struct NativeAgentView: View {
                        follow = true
                        ConversationReadingMemory.shared.following[readingKey] = true
                        ConversationReadingMemory.shared.seenRevision[readingKey] = String(s.revision)
-                       proxy.scrollTo("bottom", anchor: .bottom)
+                       conversationScroll.scrollTo("bottom", anchor: .bottom)
                    }) {
                     if s.hasOlder {
                         // Approaching the top already loads; this stays for keyboard and VoiceOver.
@@ -144,10 +145,10 @@ struct NativeAgentView: View {
                                                                opensSubagents: s.opensSubagents,
                                                                recapKey: recapKey, recapMessageID: recapMessageID))
                     NativeRunControls(connection: connection, sessionID: s.id).id(s.id)
-                    Color.clear.frame(height: 1).id("pending-interactions")
+                    Color.clear.frame(height: 1).conversationScrollAnchor("pending-interactions")
                     ForEach(s.interactions.filter { NativePlanReview($0) == nil }, id: \.display) { request in NativeInteractionView(connection: connection, request: request, sessionID: s.id) }.id(s.id)
                     NativePlanReviewDock(connection: connection, sessionID: s.id).id("plan:" + s.id)
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: 1).conversationScrollAnchor("bottom")
                 } bar: {
                     bottomBar(s, readingKey: readingKey)
                 }
@@ -156,13 +157,13 @@ struct NativeAgentView: View {
                     }
                     .onChange(of: activityReview) { _, _ in
                         guard isCurrent(s) else { return }
-                        follow = false; ConversationReadingMemory.shared.following[readingKey] = false; proxy.scrollTo("pending-interactions", anchor: .top)
+                        follow = false; ConversationReadingMemory.shared.following[readingKey] = false; conversationScroll.scrollTo("pending-interactions", anchor: .top)
                     }
                     .task(id: isCurrent(s) ? s.id : nil) {
                         guard isCurrent(s) else { return }
                         follow = ConversationReadingMemory.shared.following[readingKey] ?? true
                         await Task.yield()
-                        if !Task.isCancelled && isCurrent(s) && follow { proxy.scrollTo("bottom", anchor: .bottom) }
+                        if !Task.isCancelled && isCurrent(s) && follow { conversationScroll.scrollTo("bottom", anchor: .bottom) }
                     }
             }
             .task(id: displayedResultKey) {

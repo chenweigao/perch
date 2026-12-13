@@ -143,17 +143,18 @@ private struct NavigationConversation: View {
     static let foldsProcess = ProcessInfo.processInfo.environment["NAVIGATION_AUTORUN"] == "process-fold"
         || ProcessInfo.processInfo.environment["NAVIGATION_FOLDS_PROCESS"] == "1"
     @ObservedObject var model: NavigationModel
+    @State private var conversationScroll = ConversationScrollController()
     var body: some View {
-            ScrollViewReader { proxy in
-                ConversationScrollView(onScroll: { ConversationReadingMemory.shared.following[model.selected] = $0 }, onContentSizeChange: {
-                    if ConversationReadingMemory.shared.following[model.selected] == true { proxy.scrollTo("bottom", anchor: .bottom) }
+            Group {
+                ConversationScrollView(controller: conversationScroll, onScroll: { ConversationReadingMemory.shared.following[model.selected] = $0 }, onContentSizeChange: {
+                    if ConversationReadingMemory.shared.following[model.selected] == true { conversationScroll.scrollTo("bottom", anchor: .bottom) }
                 }) {
                     if let conversation = model.conversation {
                         ConversationTranscript(messages: conversation.displayMessages,
                                                sessionId: model.selected, isRunning: conversation.snapshot.session.busy,
                                                foldsProcess: Self.foldsProcess)
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: 1).conversationScrollAnchor("bottom")
                 }.overlay(alignment: .topLeading) {
                     ContentMarker(token: NavigationModel.token(model.conversation), marker: model.marker)
                         .frame(width: 1, height: 1).allowsHitTesting(false)

@@ -19,11 +19,12 @@ import WorkbenchCore
 
 private struct StreamingFixtureView: View {
     let model: StreamingFixture
+    @State private var conversationScroll = ConversationScrollController()
     var body: some View {
-        ScrollViewReader { proxy in
-            ConversationScrollView(onContentSizeChange: { proxy.scrollTo("streaming-bottom", anchor: .bottom) }) {
+        Group {
+            ConversationScrollView(controller: conversationScroll, onContentSizeChange: { conversationScroll.scrollTo("streaming-bottom", anchor: .bottom) }) {
                 ConversationTranscript(messages: model.messages, sessionId: "streaming-rendering-fixture", isRunning: model.running)
-                Color.clear.frame(height: 1).id("streaming-bottom")
+                Color.clear.frame(height: 1).conversationScrollAnchor("streaming-bottom")
             } bar: { Color.clear.frame(height: 26) }
         }.frame(width: 720, height: 500)
             // Normal-motion checks must not inherit a runner's accessibility

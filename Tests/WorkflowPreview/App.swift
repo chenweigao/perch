@@ -16,6 +16,7 @@ private struct WorkflowPreview: View {
     @State private var showSource = false
     @State private var sourceLine = 42
     @State private var follow = true
+    @State private var conversationScroll = ConversationScrollController()
     @State private var additions = 0
     @State private var query = "needle"
     @State private var search = ConversationSearch()
@@ -55,20 +56,20 @@ private struct WorkflowPreview: View {
             if showSource {
                 RemoteSourceText(text: (1...100).map { "Line \($0): source fixture" }.joined(separator: "\n"), line: sourceLine)
             } else {
-            ScrollViewReader { proxy in
-                ConversationScrollView(showsScrollIndicator: true, onScroll: {
+            Group {
+                ConversationScrollView(showsScrollIndicator: true, controller: conversationScroll, onScroll: {
                     follow = $0; ConversationReadingMemory.shared.following[key] = $0
                 }, onContentSizeChange: {
-                    if ConversationReadingMemory.shared.following[key] ?? true { proxy.scrollTo("bottom", anchor: .bottom) }
+                    if ConversationReadingMemory.shared.following[key] ?? true { conversationScroll.scrollTo("bottom", anchor: .bottom) }
                 }) {
                     ConversationTranscript(messages: messages, sessionId: session, memoryKey: key)
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: 1).conversationScrollAnchor("bottom")
                 }.overlay(alignment: .bottom) {
-                    ReturnToLatestButton(isVisible: !follow, hasNewReply: additions > 0) { follow = true; ConversationReadingMemory.shared.following[key] = true; proxy.scrollTo("bottom", anchor: .bottom) }
+                    ReturnToLatestButton(isVisible: !follow, hasNewReply: additions > 0) { follow = true; ConversationReadingMemory.shared.following[key] = true; conversationScroll.scrollTo("bottom", anchor: .bottom) }
                 }.task(id: session) {
                     follow = ConversationReadingMemory.shared.following[key] ?? true
                     await Task.yield()
-                    if follow { proxy.scrollTo("bottom", anchor: .bottom) }
+                    if follow { conversationScroll.scrollTo("bottom", anchor: .bottom) }
                 }
             }
             }

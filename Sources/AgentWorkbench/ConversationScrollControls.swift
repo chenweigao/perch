@@ -146,16 +146,140 @@ struct ReturnToLatestButton: View {
     }
 }
 
+/// Imperative scrolling for the transcript's native scroll container. Replaces
+/// `ScrollViewProxy`: scroll requests go straight to the AppKit clip view, so
+/// they never round-trip through SwiftUI graph state.
+@MainActor
+final class ConversationScrollController {
+    fileprivate weak var container: TranscriptScrollContainerView?
+    fileprivate var anchors: [String: CGRect] = [:]
+
+    /// Matches `ScrollViewProxy.scrollTo(_:anchor:)` for `.top` and `.bottom`
+    /// alignment of targets registered with `conversationScrollAnchor(_:)`.
+    func scrollTo(_ id: String, anchor: UnitPoint = .top) {
+        guard let rect = anchors[id] else { return }
+        container?.scrollTo(anchorRect: rect, alignBottom: anchor == .bottom)
+    }
+}
+
+private struct ConversationScrollAnchorKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] { [:] }
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+extension View {
+    /// Registers this view as a scroll target for `ConversationScrollController`,
+    /// replacing `.id(_:)` plus `ScrollViewProxy.scrollTo`. The explicit `.id(id)`
+    /// is kept, so view identity is unchanged from the proxy-based call sites.
+    func conversationScrollAnchor(_ id: String) -> some View {
+        self.id(id)
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: ConversationScrollAnchorKey.self,
+                                       value: [id: proxy.frame(in: .named(TranscriptScrollContainerView.coordinateSpace))])
+            })
+    }
+}
+
+/// A vertical AppKit scroll view hosting the SwiftUI transcript as its document.
+/// Scrolling stays inside AppKit: the offset never enters the SwiftUI graph, so
+/// the root hosting view no longer lays out on every scroll step (3,758 layouts
+/// per 28 s of S1 before this container; census job feel-census-20261203-111804).
+/// The document keeps the exact layout chain it had inside a SwiftUI `ScrollView`.
+final class TranscriptScrollContainerView: NSScrollView {
+    /// Named space anchor preferences resolve in; same name the SwiftUI chain used.
+    static let coordinateSpace = "conversation-content"
+    private let hosting: NSHostingView<AnyView>
+    private var frameObserver: NSObjectProtocol?
+    private var lastReportedSize: CGSize = .zero
+    /// Mirrors the asynchronous dispatch `onScrollGeometryChange` used.
+    var contentSizeChanged: (() -> Void)?
+
+    init(document: AnyView) {
+        hosting = NSHostingView(rootView: document)
+        super.init(frame: .zero)
+        hasHorizontalScroller = false
+        drawsBackground = false
+        borderType = .noBorder
+        automaticallyAdjustsContentInsets = false
+        verticalScrollElasticity = .allowed
+        horizontalScrollElasticity = .none
+        hosting.sizingOptions = [.intrinsicContentSize]
+        // The scroll offset must not reach the hosted graph as safe-area churn.
+        hosting.safeAreaRegions = []
+        hosting.translatesAutoresizingMaskIntoConstraints = false
+        documentView = hosting
+        // Width follows the clip; the height stays the hosted intrinsic size and
+        // the document origin is left unconstrained so scrolling moves the clip
+        // bounds without fighting the layout engine.
+        NSLayoutConstraint.activate([hosting.widthAnchor.constraint(equalTo: contentView.widthAnchor)])
+        hosting.postsFrameChangedNotifications = true
+        frameObserver = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: hosting, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            let size = self.hosting.frame.size
+            guard size != self.lastReportedSize else { return }
+            self.lastReportedSize = size
+            DispatchQueue.main.async { self.contentSizeChanged?() }
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    deinit { if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) } }
+
+    func setDocument(_ document: AnyView) { hosting.rootView = document }
+
+    /// Same landing points as `ScrollViewProxy.scrollTo(anchor:)`: `.bottom`
+    /// aligns the target's bottom edge with the safe-area bottom (above the
+    /// composer inset), `.top` aligns it with the visible top.
+    func scrollTo(anchorRect rect: CGRect, alignBottom: Bool) {
+        let visibleHeight = contentView.bounds.height
+        let y = alignBottom ? rect.maxY - visibleHeight + contentInsets.bottom : rect.minY
+        let documentHeight = documentView?.frame.height ?? 0
+        let maxY = max(0, documentHeight + contentInsets.bottom - visibleHeight)
+        contentView.scroll(to: NSPoint(x: 0, y: min(max(0, y), maxY)))
+        reflectScrolledClipView(contentView)
+    }
+}
+
+private struct TranscriptScrollContainer<Document: View>: NSViewRepresentable {
+    let document: Document
+    var showsScrollIndicator: Bool
+    var contentInsetBottom: CGFloat
+    var controller: ConversationScrollController?
+    var onContentSizeChange: () -> Void
+
+    func makeNSView(context: Context) -> TranscriptScrollContainerView {
+        let view = TranscriptScrollContainerView(document: AnyView(document))
+        configure(view)
+        return view
+    }
+    func updateNSView(_ view: TranscriptScrollContainerView, context: Context) { configure(view) }
+    private func configure(_ view: TranscriptScrollContainerView) {
+        view.setDocument(AnyView(document))
+        if view.hasVerticalScroller != showsScrollIndicator { view.hasVerticalScroller = showsScrollIndicator }
+        if view.contentInsets.bottom != contentInsetBottom {
+            view.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: contentInsetBottom, right: 0)
+        }
+        view.contentSizeChanged = onContentSizeChange
+        controller?.container = view
+    }
+}
+
 /// Keep transcript placement eager: native text caches bound repeated measurement,
 /// without SwiftUI lazy phase resolution or system-table accessibility traversal.
 ///
 /// `bar` (notices and the composer) floats over the transcript's bottom edge as
-/// a safe-area bar: the reply scrolls beneath the composer glass with a soft fade,
+/// a bottom overlay whose measured height becomes the scroll view's bottom
+/// content inset: the reply scrolls beneath the composer glass with a soft fade,
 /// and the tail stops above the bar. A fixed top gutter keeps scrolled text away
 /// from the sheet's rounded top edge without an extra overlay.
 struct ConversationScrollView<Content: View, Bar: View>: View {
     var showsScrollIndicator = false
     var hasOlderHistory = false
+    /// Imperative scrolling; replaces an external `ScrollViewReader` + proxy.
+    var controller: ConversationScrollController? = nil
     var onScroll: (Bool) -> Void = { _ in }
     var onContentSizeChange: () -> Void = {}
     var onNearTop: () -> Void = {}
@@ -167,8 +291,11 @@ struct ConversationScrollView<Content: View, Bar: View>: View {
     let content: Content
     let bar: Bar
     @State private var conversationViewport = ConversationViewport()
+    /// The bar's measured height, fed to the scroll view's bottom content inset.
+    @State private var barInset: CGFloat = 0
 
     init(showsScrollIndicator: Bool = false, hasOlderHistory: Bool = false,
+         controller: ConversationScrollController? = nil,
          onScroll: @escaping (Bool) -> Void = { _ in }, onContentSizeChange: @escaping () -> Void = {},
          onNearTop: @escaping () -> Void = {}, showsReturnToLatest: Bool = false, hasNewReply: Bool = false,
          waitingRequest: TurnRequest? = nil, pendingCount: Int = 0,
@@ -176,6 +303,7 @@ struct ConversationScrollView<Content: View, Bar: View>: View {
          @ViewBuilder content: () -> Content, @ViewBuilder bar: () -> Bar) {
         self.showsScrollIndicator = showsScrollIndicator
         self.hasOlderHistory = hasOlderHistory
+        self.controller = controller
         self.onScroll = onScroll
         self.onContentSizeChange = onContentSizeChange
         self.onNearTop = onNearTop
@@ -190,32 +318,43 @@ struct ConversationScrollView<Content: View, Bar: View>: View {
 
     private var transcript: some View {
         GeometryReader { viewport in
-            ScrollView {
-                VStack(alignment: .leading, spacing: ReplyStyle.entrySpacing) { content }
-                    .environment(\.conversationViewport, conversationViewport)
-                    .padding(.vertical, 12)
-                    .frame(width: min(ReplyStyle.readingWidth, max(1, viewport.size.width - 2 * ReplyStyle.horizontalPadding)), alignment: .leading)
-                    // Center the reading column in the card's current viewport.
-                    // Opening the inspector changes this viewport, not host identity.
-                    .padding(.horizontal, ReplyStyle.horizontalPadding)
-                    .frame(width: viewport.size.width, alignment: .center)
-                    .coordinateSpace(name: "conversation-content")
-                    .background {
-                        ConversationScrollObserver(onScroll: { following in
-                            conversationViewport.userScrolled()
-                            onScroll(following)
-                        }, onNearTop: onNearTop)
-                    }
-            }.scrollIndicators(showsScrollIndicator ? .automatic : .hidden, axes: .vertical)
-                .scrollEdgeEffectHidden(true, for: .top)
+            TranscriptScrollContainer(document: documentStack(width: viewport.size.width),
+                                      showsScrollIndicator: showsScrollIndicator,
+                                      contentInsetBottom: barInset,
+                                      controller: controller,
+                                      onContentSizeChange: onContentSizeChange)
                 .background(ConversationViewportView(viewport: conversationViewport, onPauseFollowing: { onScroll(false) }, onNearTop: onNearTop))
                 // Qoder keeps the turn rail on the reader's trailing edge, beside
                 // the inspector, so the leading margin stays clear for the text.
                 .overlay(alignment: .trailing) {
                     ConversationTurnNavigator(model: conversationViewport.navigator, hasOlderHistory: hasOlderHistory)
                 }
-                .modifier(ConversationBottomBar(bar: bar, controls: floatingControls))
+                .modifier(ConversationBottomBar(bar: bar, controls: floatingControls, inset: $barInset))
         }.padding(.top, WorkbenchTheme.Reading.topGutter)
+    }
+
+    /// The document hosted by the native scroll view: the same layout chain the
+    /// SwiftUI `ScrollView` carried, so widths, padding and the reading column
+    /// are pixel-identical; only the scroll offset storage changed.
+    private func documentStack(width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: ReplyStyle.entrySpacing) { content }
+            .environment(\.conversationViewport, conversationViewport)
+            .padding(.vertical, 12)
+            .frame(width: min(ReplyStyle.readingWidth, max(1, width - 2 * ReplyStyle.horizontalPadding)), alignment: .leading)
+            // Center the reading column in the card's current viewport.
+            // Opening the inspector changes this viewport, not host identity.
+            .padding(.horizontal, ReplyStyle.horizontalPadding)
+            .frame(width: width, alignment: .center)
+            .coordinateSpace(name: TranscriptScrollContainerView.coordinateSpace)
+            .background {
+                ConversationScrollObserver(onScroll: { following in
+                    conversationViewport.userScrolled()
+                    onScroll(following)
+                }, onNearTop: onNearTop)
+            }
+            .onPreferenceChange(ConversationScrollAnchorKey.self) { anchors in
+                controller?.anchors = anchors
+            }
     }
 
     /// Bookmarks and return-to-latest float just above the bar (or the bottom
@@ -238,21 +377,21 @@ struct ConversationScrollView<Content: View, Bar: View>: View {
     }
 
     var body: some View {
-        transcript.onScrollGeometryChange(for: CGSize.self) { $0.contentSize } action: { old, size in
-            guard old != size else { return }
-            let notify = onContentSizeChange
-            DispatchQueue.main.async { notify() }
-        }
+        // The container reports content-size changes from the document frame
+        // directly; no scroll geometry needs to pass through the SwiftUI graph.
+        transcript
     }
 }
 
 extension ConversationScrollView where Bar == EmptyView {
     init(showsScrollIndicator: Bool = false, hasOlderHistory: Bool = false,
+         controller: ConversationScrollController? = nil,
          onScroll: @escaping (Bool) -> Void = { _ in }, onContentSizeChange: @escaping () -> Void = {},
          onNearTop: @escaping () -> Void = {}, showsReturnToLatest: Bool = false, hasNewReply: Bool = false,
          waitingRequest: TurnRequest? = nil, pendingCount: Int = 0,
          onReturnToLatest: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
         self.init(showsScrollIndicator: showsScrollIndicator, hasOlderHistory: hasOlderHistory,
+                  controller: controller,
                   onScroll: onScroll, onContentSizeChange: onContentSizeChange, onNearTop: onNearTop,
                   showsReturnToLatest: showsReturnToLatest, hasNewReply: hasNewReply,
                   waitingRequest: waitingRequest, pendingCount: pendingCount,
@@ -261,8 +400,9 @@ extension ConversationScrollView where Bar == EmptyView {
 }
 
 /// Without a bar the floating controls sit on the transcript's bottom edge. With
-/// one, the bar becomes the scroll view's bottom safe-area bar, so content insets
-/// and scroll-to-bottom follow its height, and the controls ride on its top edge.
+/// one, the bar overlays the scroll container's bottom edge and its measured
+/// height becomes the native bottom content inset, so scroll-to-bottom follows
+/// it and the controls ride on the bar's top edge.
 ///
 /// The system scroll-edge effect is off: inside the workspace's split view macOS
 /// draws it as a hard pocket with a divider across the card, whatever style is
@@ -271,14 +411,14 @@ extension ConversationScrollView where Bar == EmptyView {
 private struct ConversationBottomBar<Bar: View, Controls: View>: ViewModifier {
     let bar: Bar
     let controls: Controls
+    @Binding var inset: CGFloat
     static var fadeHeight: CGFloat { 28 }
     @ViewBuilder func body(content: Content) -> some View {
         if Bar.self == EmptyView.self {
             content.overlay(alignment: .bottom) { controls }
         } else {
             content
-                .scrollEdgeEffectHidden(true, for: .bottom)
-                .safeAreaBar(edge: .bottom, spacing: 0) {
+                .overlay(alignment: .bottom) {
                     bar.frame(maxWidth: .infinity)
                         .background(alignment: .bottom) {
                             VStack(spacing: 0) {
@@ -294,6 +434,10 @@ private struct ConversationBottomBar<Bar: View, Controls: View>: ViewModifier {
                         }
                         .overlay(alignment: .top) {
                             controls.alignmentGuide(.top) { $0[.bottom] }
+                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { old, height in
+                            guard old != height else { return }
+                            inset = height
                         }
                 }
         }

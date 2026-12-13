@@ -90,24 +90,25 @@ private struct FeelSidebar: View {
 /// mode, the return-to-latest control and the scroll indicator while reading.
 private struct FeelTranscript: View {
     @ObservedObject var model: FeelModel
+    @State private var conversationScroll = ConversationScrollController()
     var body: some View {
-        ScrollViewReader { proxy in
-            ConversationScrollView(showsScrollIndicator: !model.follow, onScroll: { following in
+        Group {
+            ConversationScrollView(showsScrollIndicator: !model.follow, controller: conversationScroll, onScroll: { following in
                 if model.follow != following { model.follow = following }
                 ConversationReadingMemory.shared.following[model.session] = following
             }, onContentSizeChange: {
-                if ConversationReadingMemory.shared.following[model.session] ?? true { proxy.scrollTo("bottom", anchor: .bottom) }
+                if ConversationReadingMemory.shared.following[model.session] ?? true { conversationScroll.scrollTo("bottom", anchor: .bottom) }
             }, showsReturnToLatest: !model.follow, onReturnToLatest: {
                 model.follow = true
                 ConversationReadingMemory.shared.following[model.session] = true
-                proxy.scrollTo("bottom", anchor: .bottom)
+                conversationScroll.scrollTo("bottom", anchor: .bottom)
             }) {
                 if let conversation = model.conversation {
                     ConversationTranscript(messages: conversation.displayMessages, sessionId: model.session,
                                            isRunning: conversation.snapshot.session.busy,
                                            followsLatest: model.follow, foldsProcess: true)
                 }
-                Color.clear.frame(height: 1).id("bottom")
+                Color.clear.frame(height: 1).conversationScrollAnchor("bottom")
             }
         }
     }
