@@ -3172,8 +3172,9 @@ class Session:
         paged = turns is not None or start is not None or before is not None
         if not paged:
             if revision == str(self.state['revision']): return {'unchanged':True}
-            s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','pendingImageMarks','subagentRoster')})
+            s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','subagentRoster')})
             s['permission']=permission_capability(self.state)
+            s.pop('pendingImageMarks',None)
             s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
             if s.get('partial'): s['messages'].append(normalize(s.pop('partial'),'live'))
             s['subagents']=self.subagents.live()
@@ -3200,8 +3201,9 @@ class Session:
         if delta and since == self.state['revision']: return {'unchanged':True}
         # Copy metadata and only the requested page/changed messages. Completed
         # history is neither deep-copied nor serialized for every stream tick.
-        s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','pendingImageMarks','messages','partial','subagentRoster')})
+        s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','messages','partial','subagentRoster')})
         s['permission']=permission_capability(self.state)
+        s.pop('pendingImageMarks',None)
         s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
         if delta:
             indices = sorted(i for i, version in self.message_versions.items() if first <= i < count and version > since)
