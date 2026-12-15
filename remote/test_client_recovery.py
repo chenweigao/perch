@@ -109,6 +109,16 @@ class ClientRecoveryTests(unittest.TestCase):
         self.assertEqual(self.request(reconnected, self.path + "/prompt", body)[1]["status"], "completed")
         self.assertEqual(len(self.commands("prompt")), 1)
 
+    def test_snapshot_closes_the_connection_before_a_queue_decision(self):
+        # A pooled client may post a decision as soon as it reads the snapshot,
+        # before the server has actually closed the HTTP/1.0 socket.
+        self.a.request("GET", self.path + "?turns=25",
+                       headers={"Authorization": "Bearer " + self.endpoint["token"]})
+        response = self.a.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader("Connection"), "close")
+        response.read()
+
     def test_reconnect_and_resume_delivers_the_parked_prompt_once(self):
         self.assertEqual(self.request(self.a, self.path + "/prompt", {
             "text": "wait for stop", "requestId": "A"})[0], 200)

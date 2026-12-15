@@ -3621,7 +3621,14 @@ class Handler(BaseHTTPRequestHandler):
         except SubagentNotFound as e: self.respond(404,{'error':str(e)})
         except Exception as e: self.respond(400,{'error':str(e)})
     def respond(self,status,body):
-        data=json.dumps(body,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
+        data=json.dumps(body,ensure_ascii=False).encode()
+        self.send_response(status)
+        # This HTTP/1.0 handler closes after each reply. Tell pooled clients
+        # before they try to send a queue decision on the closing socket.
+        self.send_header('Connection','close')
+        self.send_header('Content-Type','application/json')
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers(); self.wfile.write(data)
 
 def endpoint_request(endpoint, path, timeout=2):
     request=urllib.request.Request('http://127.0.0.1:'+str(endpoint['port'])+path,
