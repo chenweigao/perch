@@ -133,6 +133,7 @@ public sealed class MainViewModel : Observable, ISessionObserver
                                 !string.IsNullOrWhiteSpace(Composer);
     public bool HasQueue => Queued.Count > 0;
     public bool QueuePaused { get; private set; }
+    public bool CanResumeQueue => QueuePaused && Queued.FirstOrDefault()?.CanCancel == true;
 
     /// Whether the held window still has older messages the bridge can serve.
     public bool HasOlder => _controller?.Transcript?.HasOlder == true;
@@ -319,7 +320,7 @@ public sealed class MainViewModel : Observable, ISessionObserver
             if (ReferenceEquals(controller, _controller) && controller.SelectedId == sessionId &&
                 _composerVersion == draftVersion)
                 Composer = string.Empty;
-            StatusText = "已加入远端队列：当前回合结束后按序发送";
+            StatusText = "已提交到桥接服务，请查看会话和排队状态";
         }
         catch (PerchException ex)
         {
@@ -342,7 +343,15 @@ public sealed class MainViewModel : Observable, ISessionObserver
     /// bridge, so an entry it no longer holds is refused rather than cancelled blindly.
     public Task CancelQueuedAsync(QueuedRow row) => RunQueueActionAsync(QueueAction.Cancel, row.Id);
 
-    private async Task RunQueueActionAsync(QueueAction action, string? requestId = null)
+    public Task DismissUncertainAsync(QueuedRow row, Func<bool> confirm)
+    {
+        var reviewed = row.Snapshot;
+        var controller = _controller;
+        if (!row.CanDismiss || !confirm() || controller != _controller) return Task.CompletedTask;
+        return RunQueueActionAsync(QueueAction.DismissUncertain, row.Id, reviewed);
+    }
+
+    private async Task RunQueueActionAsync(QueueAction action, string? requestId = null, BridgeSnapshot? reviewed = null)
     {
         var controller = _controller;
         if (controller is null)
@@ -352,11 +361,12 @@ public sealed class MainViewModel : Observable, ISessionObserver
         }
         try
         {
-            await controller.QueueActionAsync(action, requestId, CancellationToken.None);
+            await controller.QueueActionAsync(action, requestId, CancellationToken.None, reviewed);
             StatusText = action switch
             {
                 QueueAction.Resume => "已恢复队列：排队消息将按序发送",
                 QueueAction.Pause => "已暂停队列：排队消息保留，不会发送",
+                QueueAction.DismissUncertain => "已移除这条排队记录，送达情况仍未知。其余消息仍暂停。",
                 _ => "已从队列中取消该消息",
             };
         }
@@ -575,7 +585,8 @@ public sealed class MainViewModel : Observable, ISessionObserver
     /// the panel does not flicker; a message that left the queue leaves the panel.
     private void RebuildQueue(SessionController? controller)
     {
-        var queued = controller?.QueuedMessages ?? Array.Empty<QueuedMessage>();
+        var snapshot = controller?.Snapshot;
+        var queued = snapshot?.QueueOrEmpty ?? Array.Empty<QueuedMessage>();
         var existing = new Dictionary<string, QueuedRow>(StringComparer.Ordinal);
         foreach (var row in Queued) existing.TryAdd(row.Id, row);
         var next = new List<QueuedRow>(queued.Count);
@@ -583,12 +594,12 @@ public sealed class MainViewModel : Observable, ISessionObserver
         {
             if (existing.TryGetValue(message.Id, out var row))
             {
-                row.Update(message);
+                row.Update(message, snapshot!);
                 next.Add(row);
             }
             else
             {
-                next.Add(new QueuedRow(message));
+                next.Add(new QueuedRow(message, snapshot!));
             }
         }
 
@@ -599,9 +610,10 @@ public sealed class MainViewModel : Observable, ISessionObserver
             Queued.Clear();
             foreach (var row in next) Queued.Add(row);
         }
-        QueuePaused = controller?.QueuePaused == true;
+        QueuePaused = snapshot?.QueuePaused == true;
         OnPropertyChanged(nameof(HasQueue));
         OnPropertyChanged(nameof(QueuePaused));
+        OnPropertyChanged(nameof(CanResumeQueue));
         OnPropertyChanged(nameof(CanQueueSend));
     }
 

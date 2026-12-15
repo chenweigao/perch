@@ -261,6 +261,33 @@ public sealed class MainViewModelTests
     });
 
     [Fact]
+    public Task AnUncertainHeadRequiresConfirmationAndDoesNotResumeTheTail() => OnDispatcher(async () =>
+    {
+        await using var scenario = new Scenario { ConfigureBridge = bridge =>
+        {
+            bridge.CatalogFixture = "sessions-queue.json";
+            bridge.SnapshotFixture = "session-snapshot-queue-uncertain.json";
+        } };
+        await scenario.ConnectAsync();
+        var view = scenario.View;
+        var bridge = scenario.Bridges[0];
+        view.SelectedSession = view.Sessions.Single(s => s.Id == "ses-queue");
+        await scenario.Coordinators[0].Controller!.PollOnceAsync(default);
+        var head = view.Queued[0];
+        Assert.True(head.CanDismiss);
+        Assert.False(head.CanCancel);
+        Assert.Contains("可能已送达", head.StateText);
+        Assert.False(view.CanResumeQueue);
+        Assert.True(view.Queued[1].CanCancel);
+        await view.DismissUncertainAsync(head, () => false);
+        Assert.Equal(0, bridge.QueueCalls);
+        await view.DismissUncertainAsync(head, () => true);
+        Assert.Equal(1, bridge.QueueCalls);
+        Assert.Contains("仍未知", view.StatusText);
+        Assert.True(view.QueuePaused);
+    });
+
+    [Fact]
     public Task QueueingFromTheComposerSendsTheBridgesQueueFlag() => OnDispatcher(async () =>
     {
         await using var scenario = new Scenario { ConfigureBridge = bridge =>

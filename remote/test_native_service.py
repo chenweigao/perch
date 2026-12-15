@@ -4006,6 +4006,127 @@ class NextTurnQueueTests(unittest.TestCase):
         return s
     def queued(self, s):
         return [e['id'] for e in s.queue_view()]
+    def codex_queue(self):
+        with patch.object(broker,'SESSIONS',{}):
+            s, fake = CodexProtocolTests().session()
+        s.state['busy'] = True
+        s.prompt({'requestId':'B','text':'next','queue':True,
+                  'attachments':[{'name':'a.png','mediaType':'image/png','data':'YWJj'}]})
+        s.prompt({'requestId':'C','text':'tail','queue':True})
+        s.state['busy'] = False
+        s.persist()
+        return s, fake
+    def reload_codex(self):
+        with patch.object(broker,'SESSIONS',{}):
+            broker.load()
+            s = broker.SESSIONS['native-thread']
+        s.codex_adapter.client = FakeCodex()
+        s.codex_adapter.attached = True
+        return s
+    def test_codex_lost_ack_requires_review_and_a_separate_resume(self):
+        s, fake = self.codex_queue()
+        with patch.object(fake,'request',side_effect=ValueError('EOF')) as rpc:
+            self.assertFalse(s.drain_queue())
+            self.assertEqual(rpc.call_args.args[0],'turn/start')
+            with self.assertRaises(ValueError): s.resume_queue()
+            self.assertEqual(rpc.call_count,1)
+        s = self.reload_codex()
+        self.assertFalse(s.drain_queue())
+        self.assertEqual(self.queued(s),['B','C'])
+        for view in (s.snapshot(),s.snapshot(turns=1)):
+            self.assertTrue(view['queuePaused'])
+            self.assertEqual([e['deliveryUncertain'] for e in view['queue']],[True,False])
+            self.assertEqual([e['state'] for e in view['queue']],['parked','parked'])
+            self.assertNotIn('codexReadyRevision',json.dumps(view))
+            self.assertNotIn('attachments',json.dumps(view['queue']))
+        revision = s.state['revision']
+        dismiss = dict(action='dismissUncertain',requestId='B',revision=revision)
+        for invalid in [dict(action='resume'),dict(action='cancel',requestId='B'),dict(dismiss,requestId='C'),
+                        dict(dismiss,revision=revision-1),dict(dismiss,revision=float(revision)),
+                        dict(dismiss,revision=None),dict(dismiss,requestId=None)]:
+            with self.assertRaises(ValueError): s.queue_action(invalid)
+            self.assertEqual(s.state['revision'],revision)
+        s.queue_action(dismiss)
+        with self.assertRaises(ValueError): s.queue_action(dismiss)
+        s = self.reload_codex()
+        self.assertEqual(s.state['requests']['B']['status'],'unknown')
+        self.assertEqual(self.queued(s),['C'])
+        self.assertFalse(s.drain_queue())
+        s.resume_queue()
+        self.assertTrue(s.drain_queue())
+        self.assertEqual(s.codex_adapter.client.calls[0][1]['clientUserMessageId'],'C')
+    def test_codex_exit_inside_start_cannot_skip_the_head(self):
+        s, fake = self.codex_queue()
+        with patch.object(fake,'request',side_effect=SystemExit), self.assertRaises(SystemExit):
+            s.drain_queue()
+        s = self.reload_codex()
+        self.assertEqual(self.queued(s),['B','C'])
+        path = s.queue_entries()[0]['attachments'][0]['path']
+        self.assertEqual(pathlib.Path(path).read_bytes(),b'abc')
+        self.assertFalse(s.drain_queue())
+        with self.assertRaises(ValueError): s.resume_queue()
+        s.cancel_queued('C')
+        self.assertEqual(s.state['requests']['C']['status'],'cancelled')
+        self.assertEqual(self.queued(s),['B'])
+    def test_codex_invalid_ack_and_late_completion_cannot_settle_a_dismissed_message(self):
+        for turn_id in (None, ' ', 123):
+            s, fake = self.codex_queue()
+            fake.results['turn/start'] = {'turn':{'id':turn_id}}
+            self.assertFalse(s.drain_queue())
+            s.queue_action(dict(action='dismissUncertain',requestId='B',revision=s.state['revision']))
+            s.codex_adapter.frame(fake,{'method':'turn/completed','params':{
+                'threadId':'native-thread','turn':{'id':'unrelated','status':'completed'}}})
+            self.assertEqual(s.state['requests']['B']['status'],'unknown')
+            self.assertFalse(s.drain_queue())
+    def test_codex_attach_failure_before_start_and_ack_after_resume(self):
+        s, fake = self.codex_queue()
+        with patch.object(s.codex_adapter,'ensure',side_effect=ValueError('offline')):
+            self.assertFalse(s.drain_queue())
+        self.assertEqual(fake.calls,[])
+        s = self.reload_codex()
+        self.assertFalse(s.queue_view()[0]['deliveryUncertain'])
+        with self.assertRaises(ValueError):
+            s.queue_action(dict(action='dismissUncertain',requestId='B',revision=s.state['revision']))
+        s.resume_queue()
+        self.assertTrue(s.drain_queue())
+        self.assertEqual(s.state['requests']['B']['runtimeTurnId'],'turn-native')
+        self.assertEqual(self.queued(s),['C'])
+        s = self.reload_codex()
+        self.assertTrue(s.drain_queue())
+        self.assertEqual(s.codex_adapter.client.calls[0][1]['clientUserMessageId'],'C')
+    def test_codex_legacy_queued_or_stale_marker_does_not_authorize_the_head(self):
+        for legacy in (True,False):
+            s, _ = self.codex_queue()
+            disk = json.loads(s.path.read_text())
+            if legacy:
+                for entry in disk['queue']: entry.pop('codexReadyRevision')
+            else: disk['revision'] += 1  # An older writer retained the stamps.
+            s.path.write_text(json.dumps(disk))
+            s = self.reload_codex()
+            self.assertFalse(s.drain_queue())
+            with self.assertRaises(ValueError): s.resume_queue()
+            s.queue_action(dict(action='dismissUncertain',requestId='B',revision=s.state['revision']))
+            # This old store has no active turn. A completion without a matching
+            # runtime id must not settle the first unbound receipt.
+            s.codex_adapter.frame(s.codex_adapter.client,{'method':'turn/completed','params':{
+                'threadId':'native-thread','turn':{'id':'unrelated','status':'completed'}}})
+            self.assertEqual(s.state['requests']['B']['status'],'unknown')
+            s = self.reload_codex()
+            self.assertFalse(s.drain_queue())
+            s.resume_queue()
+            self.assertTrue(s.drain_queue())
+            self.assertEqual(s.codex_adapter.client.calls[0][1]['clientUserMessageId'],'C')
+    def test_codex_legacy_tail_needs_a_matching_unbound_receipt(self):
+        for changed in ({'runtimeId':'native'},{'runtimeTurnId':'t'},{'digest':'different'},{'id':'other'}):
+            s, _ = self.codex_queue()
+            disk = json.loads(s.path.read_text())
+            for entry in disk['queue']: entry.pop('codexReadyRevision')
+            disk['requests']['C'].update(changed)
+            s.path.write_text(json.dumps(disk))
+            s = self.reload_codex()
+            s.queue_action(dict(action='dismissUncertain',requestId='B',revision=s.state['revision']))
+            with self.assertRaises(ValueError): s.resume_queue()
+            self.assertFalse(s.drain_queue())
     def test_a_message_sent_while_busy_waits_in_the_bridge_queue(self):
         s=self.session(); s.state['busy']=True
         receipt=s.prompt({'text':'第一条','requestId':'q-1','queue':True})

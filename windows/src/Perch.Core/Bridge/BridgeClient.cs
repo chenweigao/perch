@@ -127,17 +127,13 @@ public sealed class BridgeClient
         BridgeJson.Read<OkResult>(json);
     }
 
-    /// Acts on the bridge's own next-turn queue: `resume`, `pause`, or `cancel` of one
-    /// waiting message. The bridge answers `{"ok":true}` and settles the queue itself —
-    /// a stop parks it, and nothing is sent until an explicit resume.
+    /// Only dismissUncertain carries the revision the reader reviewed.
     public async Task QueueActionAsync(string id, string action, string? requestId = null,
-        string? reason = null, CancellationToken cancellationToken = default)
+        string? reason = null, CancellationToken cancellationToken = default, long? revision = null)
     {
         // Null members are dropped by BridgeJson, so a resume sends `action` alone and a
         // cancel adds the requestId of the entry the reader chose.
-        object body = requestId is null
-            ? new { action, reason }
-            : new { action, requestId, reason };
+        var body = new { action, requestId, reason, revision };
         var json = await _transport.SendAsync(
             new BridgeRequest("POST", BridgeRoutes.Action(id, "queue"), body), cancellationToken)
             .ConfigureAwait(false);

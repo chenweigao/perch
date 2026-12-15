@@ -129,7 +129,7 @@ shapes are the ones in `windows/tests/.../fixtures/`, generated from that file.
 | Send (idle) | `POST /sessions/{id}/prompt` `{requestId,text}` | `requestId` makes a resend idempotent; the bridge echoes the user message under that id. |
 | Send (busy) | `POST /sessions/{id}/steer` `{requestId,text}` | Codex running guidance; only when the snapshot says the turn is live. |
 | Send (queue) | `POST /sessions/{id}/prompt` `{requestId,text,queue:true}` | The reader's own choice to wait instead of steering: the bridge persists the message in this session's next-turn queue and sends it in order when the turn settles — even after this client has exited. The receipt answers `queued` (or `parked` with the reason), and the outbox entry stays until the message lands in the transcript. |
-| Act on the queue | `POST /sessions/{id}/queue` `{action,requestId?}` | `resume` lifts a park and lets the bridge drain in order; `pause` parks everything (text kept, nothing sent); `cancel` drops one entry. A cancel may only name an entry this client currently reads, and the bridge refuses an entry it no longer holds — that refusal is shown, never retried. A stop parks the queue and nothing resumes on its own. |
+| Act on the queue | `POST /sessions/{id}/queue` `{action,requestId?,revision?}` | `resume` and `pause` control delivery. `cancel` removes a waiting message by ID. `dismissUncertain` requires confirmation of the current head ID and revision. The client surfaces refusals without retrying. |
 | Reconcile a send | `GET /sessions/{id}/requests/{requestId}` | Pending outbox entries poll their receipt; terminal failures are surfaced and unknown outcomes are never inferred as delivered. |
 | Cancel turn | `POST /sessions/{id}/abort` `{turnId}` | `turnId` must match the live turn or the bridge answers “轮次已变化”. **Distinct from disconnect.** |
 | Answer a pending request | `POST /sessions/{id}/answer` | Body is derived from the request's own shape (`allow` / `value` / `cancelled` / `answers` / `planRevision`+`decision`); a decision that does not belong to that shape is refused before anything is sent. |
@@ -179,7 +179,7 @@ second answer for the same request while one is in flight is refused, an offline
 refuses rather than queueing, and a refusal from the bridge is shown rather than retried.
 Nothing is ever approved or denied without a click.
 
-**Next-turn queue.** `snapshot.queue[]` (`{id,text,queuedAt,state}`) plus `queuePaused` are
+**Next-turn queue.** `snapshot.queue[]` (`{id,text,queuedAt,state,deliveryUncertain?}`) plus `queuePaused` are
 the bridge's own queue (v18); `summary().queued`/`queuePaused` are read for the sidebar. The
 queue belongs to the bridge, not to this client: it survives the client that queued it, and
 every client reading the session sees the same entries. This client only reads it — a parked
@@ -188,6 +188,14 @@ and pauses it, so a failure is never retried in a loop. **排队发送** posts `
 `queue:true` (only offered while a turn runs, because that is the only time the bridge queues
 instead of starting a turn); **恢复队列** / **暂停队列** / **取消这条** post the one action the
 reader chose. An offline client refuses instead of holding a queue decision for later.
+
+Codex queue entries carry `deliveryUncertain`. When the head may already have been
+delivered, check the original conversation before choosing **移除排队记录…**. The
+confirmation posts `dismissUncertain` with the displayed head's request ID and snapshot
+revision. It removes only the queue entry, leaves the outcome unknown and does not
+cancel remote work. An unsent message will be skipped. Resume the remaining queue
+separately. If a Codex bridge lacks this field, upgrade it before resuming or removing
+messages. Older bridges cannot check the confirmation.
 
 ---
 
@@ -320,7 +328,9 @@ python windows/scripts/acceptance.py --operator "your name"
     must park (text kept, nothing sent) and stay parked until you click **恢复队列**. Open
     the same session from a second client: it must show the same entries. Click **取消这条**
     on one entry: only that message may leave the queue. Queue a message while offline: it
-    must be refused rather than held.
+    must be refused rather than held. With a synthetic lost Codex acknowledgement,
+    verify that the head offers **移除排队记录…** only. Decline to keep both entries.
+    Confirm to drop just the head. The tail must still wait for **恢复队列**.
 
 ---
 

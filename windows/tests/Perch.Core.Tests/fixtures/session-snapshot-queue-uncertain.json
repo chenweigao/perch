@@ -1,0 +1,72 @@
+{
+  "id": "ses-queue",
+  "provider": "codex",
+  "title": "B",
+  "cwd": "/home/developer/repo",
+  "model": "gpt-5-codex",
+  "thinking": "medium",
+  "permissionMode": "workspace-ask",
+  "busy": false,
+  "archived": false,
+  "updated": 1760000000.0,
+  "revision": 5,
+  "completed": 0,
+  "messages": [
+    {
+      "id": "B",
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "B"
+        }
+      ],
+      "created_at": ""
+    }
+  ],
+  "interactions": [],
+  "error": "排队消息可能已送达，请先核对原会话，勿重复提交。",
+  "codexHome": "/home/developer/.codex",
+  "context": null,
+  "commands": [
+    {
+      "name": "compact",
+      "description": "压缩上下文，腾出模型上下文窗口",
+      "runnable": true
+    }
+  ],
+  "resume": "native-thread-1",
+  "queue": [
+    {
+      "id": "B",
+      "text": "B",
+      "queuedAt": 1760000000.0,
+      "state": "parked",
+      "deliveryUncertain": true
+    },
+    {
+      "id": "C",
+      "text": "C",
+      "queuedAt": 1760000000.0,
+      "state": "parked",
+      "deliveryUncertain": false
+    }
+  ],
+  "queuePaused": true,
+  "cancelled": false,
+  "stopRequested": false,
+  "stopAcknowledged": false,
+  "turnId": "B",
+  "turnState": "unknown",
+  "permission": {
+    "selected": "workspace-ask",
+    "options": [
+      "read-only",
+      "workspace-ask",
+      "workspace-auto",
+      "full-access"
+    ],
+    "scope": "new-session"
+  },
+  "subagents": []
+}

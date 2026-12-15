@@ -278,7 +278,7 @@
                     <StackPanel>
                         <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,0,0,4"
                                    TextWrapping="Wrap"
-                                   Text="远端排队消息：保存在桥接侧，当前回合结束后按序发送；停止或发送失败会暂停队列，需要你手动恢复。"/>
+                                   Text="远端排队消息由桥接服务保存。若送达情况不明，请核对原会话，避免重复发送。"/>
                         <ItemsControl ItemsSource="{Binding Queued}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
@@ -289,10 +289,14 @@
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0">
                                             <TextBlock Text="{Binding Text}" TextWrapping="Wrap"/>
-                                            <TextBlock Text="{Binding StateText}" Foreground="{StaticResource MutedBrush}"
+                                            <TextBlock Text="{Binding StateText}" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}"
                                                        FontSize="11"/>
                                         </StackPanel>
                                         <Button Grid.Column="1" Content="取消这条" Click="CancelQueued_Click"
+                                                Visibility="{Binding CanCancel, Converter={StaticResource BoolToVisibility}}"
+                                                Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="1" Content="移除排队记录…" Click="DismissUncertain_Click"
+                                                Visibility="{Binding CanDismiss, Converter={StaticResource BoolToVisibility}}"
                                                 Margin="8,0,0,0" VerticalAlignment="Center"/>
                                     </Grid>
                                 </DataTemplate>
@@ -300,7 +304,7 @@
                         </ItemsControl>
                         <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                             <Button Content="恢复队列" Click="ResumeQueue_Click" Margin="0,0,8,0"
-                                    Visibility="{Binding QueuePaused, Converter={StaticResource BoolToVisibility}}"/>
+                                    Visibility="{Binding CanResumeQueue, Converter={StaticResource BoolToVisibility}}"/>
                             <Button Content="暂停队列" Click="PauseQueue_Click"
                                     Visibility="{Binding QueuePaused, Converter={StaticResource InverseBoolToVisibility}}"/>
                         </StackPanel>

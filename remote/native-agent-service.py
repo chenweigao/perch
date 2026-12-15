@@ -8,6 +8,7 @@ ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
 SERVICE_VERSION = 24
+CODEX_QUEUE_UNCERTAIN = '排队消息可能已送达，请先核对原会话，勿重复提交。'
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -2324,6 +2325,11 @@ class Session:
         self.message_versions = {}
         self.prompt_indices = [i for i, m in enumerate(self.state['messages']) if is_user_prompt(m)]
     def persist(self):
+        # An older writer preserves unfamiliar keys but advances revision on
+        # restart. Its copy of a dispatch permission must not outlive that write.
+        if self.state['provider']=='codex':
+            for entry in self.queue_entries():
+                if 'codexReadyRevision' in entry: entry['codexReadyRevision'] = self.state['revision']
         self.path.parent.mkdir(exist_ok=True); save(self.path, self.state); self.last_save = time.monotonic()
     def touch(self, durable=False):
         self.state['revision'] += 1
@@ -2398,8 +2404,11 @@ class Session:
             'qoderRequestedModel':qoder_requested_model(self.state) if self.state['provider'] in QODER_SDK else None}
     def active_receipt(self):
         turn = self.state.get('turnId')
+        if self.state['provider']=='codex' and not turn: return None
         direct = self.state.get('requests',{}).get(turn)
-        if direct: return direct
+        # A queued Codex request id is only a placeholder before the ACK.
+        # A late completion cannot settle it without a native turn binding.
+        if direct and not (self.state['provider']=='codex' and direct.get('mode')=='queue'): return direct
         return next((r for r in self.state.get('requests',{}).values() if r.get('runtimeTurnId')==turn),None)
     def finish(self, status):
         self.state['turnState']=status
@@ -2454,7 +2463,7 @@ class Session:
         if not text.strip() and not attachments: raise ValueError('消息不能为空')
         return self.start_turn(request_id,text,digest,self.store_attachments(request_id,attachments) if attachments else [])
 
-    def start_turn(self, request_id, text, digest, stored):
+    def start_turn(self, request_id, text, digest, stored, codex_head=None):
         """Hand one message to the runtime. A direct prompt and a queued message share
         this path, so a queued message is delivered exactly like a sent one."""
         s=self.state
@@ -2487,7 +2496,7 @@ class Session:
                 s['busy']=False; s['error']=str(e); self.finish('unknown')
             self.touch(True)
             return copy.deepcopy(receipt)
-        self.touch(True)
+        if codex_head is None: self.touch(True)
         try:
             if s['provider']=='codex':
                 # Images ride the turn as localImage items referencing the stored
@@ -2503,8 +2512,18 @@ class Session:
                         'clientUserMessageId':request_id} | codex_permission_params(s['permissionMode'], turn=True)
                 if s.get('model'): params['model']=s['model']
                 if s.get('thinking'): params['effort']=s['thinking']
+                if codex_head is not None:
+                    # Under LOCK, commit the full paused queue before the first
+                    # possible write. Even an old drain only sends 'queued'.
+                    codex_head['state']='uncertain'
+                    codex_head.pop('codexReadyRevision')
+                    self.touch(True)
                 turn=(self.codex_adapter.client.request('turn/start',params).get('turn') or {})
-                if not turn.get('id'): raise ValueError('Codex turn/start 未返回 turn id')
+                if not isinstance(turn.get('id'),str) or not turn['id'].strip():
+                    raise ValueError('Codex turn/start 未返回 turn id')
+                if codex_head is not None:
+                    s['queue'].pop(0)
+                    s['queuePaused']=False
                 s['turnId']=turn['id']; receipt['runtimeTurnId']=turn['id']
                 receipt['status']='accepted'; s['turnState']='running' if turn.get('status')=='inProgress' else 'accepted'
             else:
@@ -2541,6 +2560,9 @@ class Session:
                 receipt['status']='submitted'; s['turnState']='submitted'
         except Exception as e:
             s['busy']=False; s['error']=str(e); self.finish('unknown')
+            if codex_head is not None and codex_head['state']=='uncertain':
+                s['error']=CODEX_QUEUE_UNCERTAIN
+                receipt.update(status='parked', error=CODEX_QUEUE_UNCERTAIN)
         self.touch(True)
         return copy.deepcopy(receipt)
 
@@ -2560,9 +2582,45 @@ class Session:
 
     def queue_view(self):
         """What a client reads: the waiting messages, never their stored file paths."""
-        return [{'id': e.get('id'), 'text': e.get('text'), 'queuedAt': e.get('queuedAt'),
-                 'state': e.get('state', 'queued')} for e in self.queue_entries()
-                if isinstance(e, dict)]
+        result = []
+        for entry in self.queue_entries():
+            if not isinstance(entry, dict): continue
+            item = {key: entry.get(key) for key in ('id','text','queuedAt')}
+            item['state'] = entry.get('state', 'queued')
+            if self.state['provider']=='codex':
+                item['deliveryUncertain'] = item['state']=='uncertain'
+                if item['deliveryUncertain']: item['state'] = 'parked'
+            result.append(item)
+        return result
+
+    def restore_codex_queue(self, saved_revision):
+        # A legacy head could have been put back after losing its ACK, even
+        # when queued with no error. Only the original FIFO tail could never
+        # have reached turn/start. Check its receipt before promoting anything.
+        s = self.state
+        for index, entry in enumerate(self.queue_entries()):
+            receipt = s.setdefault('requests',{}).get(entry['id'])
+            if not receipt:
+                # Retain the idempotency key even on an incomplete legacy store.
+                receipt = {key: entry.get(key) for key in ('id','digest','text')} | {'mode':'queue'}
+                s['requests'][entry['id']] = receipt
+            stamp = entry.pop('codexReadyRevision', None)
+            ready = type(stamp) is int and stamp == saved_revision
+            legacy_tail = (index > 0 and not receipt.get('runtimeTurnId')
+                           and not receipt.get('runtimeId'))
+            if ((ready or legacy_tail) and entry.get('state') in ('queued','parked')
+                    and receipt.get('mode')=='queue' and receipt.get('status')==entry['state']
+                    and receipt.get('id')==entry['id'] and entry.get('digest')
+                    and receipt.get('digest')==entry['digest'] and receipt.get('text')==entry.get('text')):
+                entry['codexReadyRevision'] = s['revision']
+                continue
+            entry['state'] = 'uncertain'
+            receipt.update(status='parked', error=CODEX_QUEUE_UNCERTAIN)
+        if s.get('queuePaused') or self.uncertain_head(): self.pause_queue()
+
+    def uncertain_head(self):
+        entries = self.queue_entries()
+        return bool(entries) and entries[0].get('state')=='uncertain'
 
     def enqueue(self, request_id, text, digest, stored):
         s = self.state
@@ -2573,6 +2631,7 @@ class Session:
         if not entries and s.get('stopRequested'): s['queuePaused'] = True
         entries.append({'id': request_id, 'digest': digest, 'text': text, 'attachments': stored,
                         'queuedAt': time.time(), 'state': 'queued'})
+        if s['provider']=='codex': entries[-1]['codexReadyRevision'] = s['revision']
         receipt = {'id': request_id, 'digest': digest, 'text': text, 'status': 'queued', 'mode': 'queue'}
         s.setdefault('requests', {})[request_id] = receipt
         self.touch(True)
@@ -2599,6 +2658,8 @@ class Session:
     def resume_queue(self):
         """Lift the pause and let the parked messages go out in order."""
         s = self.state
+        if self.uncertain_head():
+            raise ValueError(CODEX_QUEUE_UNCERTAIN + '请用新版 Windows 客户端单独移除队首记录，再恢复队列。')
         changed = bool(s.get('queuePaused'))
         s['queuePaused'] = False
         for entry in self.queue_entries():
@@ -2621,9 +2682,11 @@ class Session:
         runtime can be dropped: what is already running is not a queue entry."""
         s = self.state
         entries = self.queue_entries()
-        remaining = [e for e in entries if isinstance(e, dict) and e.get('id') != request_id]
-        if len(remaining) == len(entries): raise ValueError('该消息不在排队中')
-        s['queue'] = remaining
+        entry = next((e for e in entries if e.get('id') == request_id), None)
+        if not entry: raise ValueError('该消息不在排队中')
+        if entry['state']=='uncertain':
+            raise ValueError(CODEX_QUEUE_UNCERTAIN + '无法取消，请用新版 Windows 客户端单独移除队首记录。')
+        entries.remove(entry)
         receipt = (s.get('requests') or {}).get(request_id)
         if isinstance(receipt, dict) and receipt.get('status') in ('queued', 'parked'):
             receipt['status'] = 'cancelled'
@@ -2631,7 +2694,19 @@ class Session:
 
     def queue_action(self, body):
         action = body.get('action')
-        if action == 'resume': self.resume_queue()
+        if action == 'dismissUncertain':
+            # The session is selected by the route. Bind the reader's decision
+            # to the exact head and snapshot under the same lock as drain.
+            s = self.state
+            request_id = body.get('requestId')
+            if (not self.uncertain_head() or not s.get('queuePaused')
+                    or not isinstance(request_id,str) or not request_id or s['queue'][0]['id'] != request_id
+                    or type(body.get('revision')) is not int or body['revision'] != s['revision']):
+                raise ValueError('队首或会话已变化，请刷新后重新核对')
+            s['queue'].pop(0)
+            s['requests'][request_id].update(status='unknown', error='已移除排队记录，原消息是否送达仍未知')
+            self.touch(True)
+        elif action == 'resume': self.resume_queue()
         elif action == 'cancel': self.cancel_queued(body.get('requestId'))
         elif action == 'pause': self.pause_queue(body.get('reason'))
         else: raise ValueError('未知队列操作')
@@ -2643,29 +2718,39 @@ class Session:
         s = self.state
         entries = self.queue_entries()
         if self.deleted or s.get('queuePaused') or not entries: return False
+        if self.uncertain_head():
+            self.pause_queue()
+            return False
         # Acknowledged /compact owns the turn even before turn/started names it.
         if s['busy'] or s['archived'] or self.codex_adapter.compact_command is not None: return False
         entry = entries[0]
         if not isinstance(entry, dict) or entry.get('state') != 'queued': return False
-        s['queue'] = entries[1:]
+        codex = s['provider']=='codex'
+        if codex:
+            # Until attach succeeds, a restart may safely offer a first send.
+            s['queuePaused'] = True
+        else:
+            s['queue'] = entries[1:]
         receipt = (s.setdefault('requests', {})).get(entry.get('id'))
         if not isinstance(receipt, dict):
             receipt = {'id': entry.get('id'), 'digest': entry.get('digest'), 'text': entry.get('text')}
             s['requests'][entry.get('id')] = receipt
-        receipt['status'] = 'submitting'; receipt['mode'] = 'queue'
-        # The entry has left the queue before it reaches a runtime, and that is on
-        # disk: a bridge that dies mid-send must not replay the message later.
+        if not codex: receipt['status'] = 'submitting'
+        receipt['mode'] = 'queue'
         self.persist()
         try:
-            self.start_turn(entry['id'], entry['text'], entry['digest'], entry.get('attachments') or [])
+            self.start_turn(entry['id'], entry['text'], entry['digest'], entry.get('attachments') or [],
+                            codex_head=entry if codex else None)
             started = bool(s['busy'])
         except Exception as e:
             s['busy'] = False; s['error'] = str(e); started = False
         if started: return True
-        # It never reached a runtime, so it is still waiting rather than lost: park it
-        # at the front and stop draining, so a failure is never retried in a loop.
-        entry['state'] = 'parked'
-        s['queue'] = [entry] + list(self.queue_entries())
+        if not codex:
+            entry['state'] = 'parked'
+            s['queue'] = [entry] + list(self.queue_entries())
+        elif self.uncertain_head():
+            self.pause_queue()
+            return False
         receipt['status'] = 'parked'; receipt['error'] = s.get('error')
         self.pause_queue('排队消息未能发送：' + (s.get('error') or '未知错误'))
         return False
@@ -3176,6 +3261,7 @@ class Session:
 def load():
     for path in (ROOT/'sessions').glob('*.json'):
         s=json.loads(path.read_text())
+        saved_revision = s['revision']
         if s['busy']: s['error']='托管服务曾中断，任务未完成；发送新消息以恢复历史'
         s['busy']=False; s['revision']+=1
         restored=Session(s)
@@ -3183,22 +3269,20 @@ def load():
         # record what was waiting before the list is cleared.
         restored.record_expired_interactions('服务重启')
         s['interactions']=[]
+        for receipt in s.get('requests',{}).values():
+            if receipt['status'] in ('submitting','submitted','accepted','running'): receipt['status']='unknown'
+        if s.get('turnState') in ('submitting','submitted','accepted','running'): restored.finish('unknown')
+        if s['provider']=='codex': restored.restore_codex_queue(saved_revision)
         # Older bridges could enqueue after abort without pausing. Even an
         # explicit queuePaused=false may come from before that stop.
         if (s.get('stopRequested') and restored.queue_entries() and not s.get('queuePaused')
                 and (not s.get('turnId') or s.get('queueResumedAfterStop') != s['turnId'])):
             restored.pause_queue('已停止，排队消息未发送')
         restored.persist(); SESSIONS[s['id']]=restored
-        for receipt in s.get('requests',{}).values():
-            if receipt['status'] in ('submitting','submitted','accepted','running'): receipt['status']='unknown'
-        if s.get('turnState') in ('submitting','submitted','accepted','running'): restored.finish('unknown')
         if isinstance(s.get('commandResult'),dict) and s['commandResult'].get('status')=='running':
             s['commandResult'].update(status='unknown',error='服务曾中断，命令结果未知')
         restored.subagents.recover()
         restored.persist()
-        # Messages that were still waiting never reached a runtime, so they stay
-        # queued and go out in order now. Anything that had already been handed over
-        # was popped from the queue and is marked unknown above — never replayed.
         if restored.queue_entries(): restored.ensure_drain()
     # Transcript folders of sessions that no longer exist are orphans.
     folder=ROOT/'subagents'
