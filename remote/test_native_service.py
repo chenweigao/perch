@@ -1059,6 +1059,194 @@ class CodexProtocolTests(unittest.TestCase):
         self.assertEqual(pages[0],{'threadId':'native-thread','sortDirection':'asc','limit':100})
         self.assertEqual(pages[1]['cursor'],'next')
 
+    def test_resume_keeps_sent_image_prompts_across_pages_and_restarts(self):
+        s,fake=self.session()
+        image={'name':'shot.png','mediaType':'image/png','data':base64.b64encode(b'png-bytes').decode()}
+        note={'name':'note.txt','mediaType':'text/plain','data':base64.b64encode(b'notes').decode()}
+        caption='  原文\n[图片: 手写]\n  '
+        prompts=[{'requestId':'mixed','text':caption,'attachments':[note,image]},
+                 {'requestId':'photo','text':'','attachments':[image]}]
+        records=[]
+        for body in prompts:
+            key=body['requestId']; turn='turn-'+key
+            fake.results['turn/start']={'turn':{'id':turn,'status':'inProgress'}}
+            self.assertEqual(s.prompt(body)['status'],'accepted')
+            sent=fake.calls[-1][1]
+            item={'type':'userMessage','id':'item-'+key,'clientId':sent['clientUserMessageId'],'content':sent['input']}
+            if key=='photo':
+                # This echo was observed live. History can omit clientId and return no text.
+                s.codex_adapter.frame(fake,{'method':'item/completed','params':{
+                    'threadId':'native-thread','turnId':turn,'item':item}})
+                item=dict(item,clientId=None,content=[])
+            records.append({'turnId':turn,'item':item})
+            s.codex_adapter.frame(fake,{'method':'turn/completed','params':{
+                'threadId':'native-thread','turn':{'id':turn,'status':'completed'}}})
+        expected=[('mixed',caption+'\n[附件: note.txt]\n[图片: shot.png]'),('photo','[图片: shot.png]')]
+        for _ in range(2):
+            s=broker.Session(json.loads(s.path.read_text()))
+            reader=FakeCodex()
+            reader.results['thread/items/list']=[{'data':records[:1],'nextCursor':'more'},{'data':records[1:]}]
+            with patch.object(broker,'CodexAppServer',return_value=reader):
+                s.codex_adapter.ensure(True)
+            self.assertEqual([(m['id'],m['content'][0]['text']) for m in s.snapshot()['messages']],expected)
+            self.assertEqual(s.snapshot(turns=1)['messages'],s.state['messages'][1:])
+            self.assertNotIn(str(broker.ROOT/'attachments'),s.path.read_text())
+            self.assertNotIn(image['data'],s.path.read_text())
+            for body in prompts:
+                receipt=s.prompt(body)
+                self.assertEqual((receipt['status'],receipt['runtimeId']),('completed','item-'+body['requestId']))
+            self.assertNotIn('turn/start',[method for method,_ in reader.calls])
+            # The first resume confirmed the mixed prompt's item id.
+            records[0]['item']={'type':'userMessage','id':'item-mixed','content':[
+                {'type':'image','url':'data:image/png;base64,'+image['data']}]}
+
+    def test_resume_recovers_image_marks_when_client_id_returns_after_restart(self):
+        s,fake=self.session()
+        body={'requestId':'photo','text':'一样','attachments':[
+            {'name':'shot.png','mediaType':'image/png','data':base64.b64encode(b'png-bytes').decode()}]}
+        s.prompt(body)
+        s.codex_adapter.frame(fake,{'method':'turn/completed','params':{
+            'threadId':'native-thread','turn':{'id':'turn-native','status':'completed'}}})
+        item={'type':'userMessage','id':'u','content':[{'type':'text','text':'一样'}]}
+        other=dict(item,id='other',clientId='foreign')
+        for client in (None,None,'photo'):
+            s=broker.Session(json.loads(s.path.read_text()))
+            reader=FakeCodex()
+            reader.results['thread/items/list']={'data':[
+                {'turnId':'turn-native','item':other},
+                {'turnId':'turn-native','item':dict(item,clientId=client)}]}
+            with patch.object(broker,'CodexAppServer',return_value=reader):
+                s.codex_adapter.ensure(True)
+            expected=[('foreign','一样'),('photo','一样\n[图片: shot.png]') if client else ('codex:u','一样')]
+            for snapshot in (s.snapshot(),s.snapshot(turns=25)):
+                self.assertEqual([(m['id'],m['content'][0]['text']) for m in snapshot['messages']],expected)
+                self.assertNotIn('pendingImageMarks',snapshot)
+            receipt=s.prompt(body)
+            self.assertEqual(receipt['status'],'completed')
+            self.assertEqual(receipt.get('runtimeId'),'u' if client else None)
+            self.assertNotIn('shot.png',json.dumps(receipt))
+            self.assertNotIn('turn/start',[method for method,_ in reader.calls])
+        self.assertNotIn('pendingImageMarks',json.loads(s.path.read_text()))
+
+    def test_late_image_echo_updates_only_its_unidentified_history_row(self):
+        s,fake=self.session()
+        s.prompt({'requestId':'photo','text':'','attachments':[
+            {'name':'shot.png','mediaType':'image/png','data':base64.b64encode(b'png').decode()}]})
+        user={'type':'userMessage','id':'u','content':[]}
+        fake.results['thread/items/list']={'data':[
+            {'turnId':'turn-native','item':dict(user,id='other')},
+            {'turnId':'turn-native','item':user}]}
+        s.codex_adapter.attached=False
+        s.codex_adapter.ensure(True)
+        before=s.snapshot(turns=25)
+        self.assertEqual([m['id'] for m in before['messages']],['codex:other','codex:u'])
+        for turn in (None,'other-turn'):
+            s.codex_adapter.frame(fake,{'method':'item/completed','params':{
+                'threadId':'native-thread','turnId':turn,'item':dict(user,clientId='photo')}})
+            self.assertNotIn('runtimeId',s.state['requests']['photo'])
+        for method,echo in [('item/started',dict(user,clientId='photo')),('item/completed',user)]:
+            s.codex_adapter.frame(fake,{'method':method,'params':{
+                'threadId':'native-thread','turnId':'turn-native','item':echo}})
+        delta=s.snapshot(epoch=before['history']['epoch'],start=0,revision=before['revision'])
+        self.assertEqual(delta['history']['indices'],[1])
+        self.assertEqual([m['id'] for m in s.snapshot()['messages']],['codex:other','photo'])
+        self.assertEqual(delta['messages'][0]['content'][0]['text'],'[图片: shot.png]')
+        self.assertNotIn('pendingImageMarks',json.loads(s.path.read_text()))
+        s.codex_adapter.hydrate()
+        self.assertEqual(s.state['messages'][1]['content'][0]['text'],'[图片: shot.png]')
+
+    def test_resume_requires_consistent_turn_and_user_item_ids(self):
+        image={'name':'private.png','mediaType':'image/png','data':base64.b64encode(b'png').decode()}
+        for runtime,turn,client,item_id in [
+                (None,'turn-native',None,'request'), ('u','turn-native',None,'different'),
+                ('u','turn-native','foreign','u'), ('u','turn-native','request','different'),
+                ('u','other-turn','request','u'), ('u','other-turn',None,'u'), ('u',None,'request','u')]:
+            with self.subTest(runtime=runtime,turn=turn,client=client,item=item_id):
+                s,fake=self.session()
+                s.prompt({'requestId':'request','text':'相同原文','attachments':[image]})
+                receipt=s.state['requests']['request']
+                if runtime: receipt['runtimeId']=runtime
+                item={'type':'userMessage','id':item_id,'clientId':client,'content':[
+                    {'type':'text','text':'相同原文'},{'type':'image','url':'data:image/png;base64,AA=='}]}
+                fake.results['thread/items/list']={'data':[{'turnId':turn,'item':item}]}
+                s.codex_adapter.hydrate()
+                self.assertEqual(s.state['messages'][0]['content'],[{'type':'text','text':'相同原文'}])
+                self.assertEqual(receipt.get('runtimeId'),runtime)
+                # Once bound, the item id alone is sufficient again.
+                confirmed=dict(item,id='u',clientId=None if runtime else 'request')
+                fake.results['thread/items/list']={'data':[{'turnId':'turn-native','item':confirmed}]}
+                s.codex_adapter.hydrate()
+                self.assertEqual(s.state['messages'][0]['content'][0]['text'],'相同原文\n[图片: private.png]')
+                self.assertEqual(receipt['runtimeId'],'u')
+
+    def test_foreign_echo_cannot_claim_a_sent_image_or_hide_its_history(self):
+        s,fake=self.session()
+        s.prompt({'requestId':'mine','text':'一样','attachments':[
+            {'name':'mine.png','mediaType':'image/png','data':base64.b64encode(b'png').decode()}]})
+        item={'type':'userMessage','id':'u','clientId':'mine','content':[{'type':'text','text':'一样'}]}
+        other=dict(item,id='other')
+        for thread,turn,value in [('native-thread','turn-native',item),('child','turn-native',other),
+                                  ('native-thread','other-turn',other)]:
+            s.codex_adapter.frame(fake,{'method':'item/completed','params':{
+                'threadId':thread,'turnId':turn,'item':value}})
+        self.assertEqual(s.state['requests']['mine']['runtimeId'],'u')
+        s.codex_adapter.attached=False
+        fake.results['thread/resume']={'thread':{'id':'other-thread'}}
+        with self.assertRaisesRegex(ValueError,'不匹配的 thread id'):
+            s.codex_adapter.ensure(True)
+        self.assertNotIn('thread/items/list',[method for method,_ in fake.calls])
+        fake.results['thread/resume']={'thread':{'id':'native-thread'}}
+        fake.results['thread/items/list']={'data':[
+            {'turnId':'other-turn','startedAtMs':1000,'item':other},
+            {'turnId':'turn-native','startedAtMs':1000,'item':item}]}
+        s.codex_adapter.ensure(True)
+        self.assertEqual([m['content'][0]['text'] for m in s.state['messages']],['一样','一样\n[图片: mine.png]'])
+
+    def test_resume_takes_plain_text_from_history_even_if_prompt_mentions_an_image(self):
+        s,fake=self.session()
+        s.prompt({'requestId':'plain','text':'[图片: 手写]'})
+        fake.results['thread/items/list']={'data':[{'turnId':'turn-native','item':{
+            'type':'userMessage','id':'u','clientId':'plain','content':[{'type':'text','text':'原生历史'}]}}]}
+        s.codex_adapter.hydrate()
+        self.assertEqual(s.state['messages'][0]['content'],[{'type':'text','text':'原生历史'}])
+
+    def test_failed_history_page_keeps_saved_messages_and_retries_before_sending(self):
+        s,fake=self.session()
+        s.prompt({'requestId':'image','text':'原文','attachments':[
+            {'name':'shot.png','mediaType':'image/png','data':base64.b64encode(b'png').decode()}]})
+        with patch.object(s,'ensure_drain'):
+            s.prompt({'requestId':'next','text':'继续','queue':True})
+        reply={'type':'agentMessage','id':'reply','text':'答案'}
+        s.codex_adapter.frame(fake,{'method':'item/completed','params':{
+            'threadId':'native-thread','turnId':'turn-native','item':reply}})
+        s.codex_adapter.frame(fake,{'method':'turn/completed','params':{
+            'threadId':'native-thread','turn':{'id':'turn-native','status':'completed'}}})
+        s.codex_adapter.attached=False
+        before=s.snapshot(turns=25)
+        # A partial read must not bind the receipt to an item from a discarded page.
+        user={'type':'userMessage','id':'partial','clientId':'image','content':[]}
+        fake.results['thread/items/list']={'data':[{'turnId':'turn-native','item':user}],'nextCursor':'more'}
+        request=fake.request
+        def fail_second_page(method,params):
+            if params.get('cursor')=='more': raise ValueError('second page unavailable')
+            return request(method,params)
+        with patch.object(fake,'request',side_effect=fail_second_page):
+            self.assertFalse(s.drain_queue())
+        saved=json.loads(s.path.read_text())
+        self.assertEqual(saved['messages'],before['messages'])
+        self.assertEqual(s.snapshot(turns=25)['history'],before['history'])
+        self.assertNotIn('runtimeId',saved['requests']['image'])
+        self.assertFalse(s.codex_adapter.attached)
+        fake.results['thread/items/list']=[{'data':[{'turnId':'turn-native','item':dict(user,id='confirmed')}],
+                                            'nextCursor':'more'},
+                                           {'data':[{'turnId':'turn-native','item':reply}]}]
+        fake.results['turn/start']={'turn':{'id':'next-turn','status':'inProgress'}}
+        with patch.object(s,'ensure_drain'): s.resume_queue()
+        self.assertTrue(s.drain_queue())
+        self.assertEqual([m['content'][0]['text'] for m in s.state['messages']],['原文\n[图片: shot.png]','答案','继续'])
+        self.assertEqual(s.state['requests']['image']['runtimeId'],'confirmed')
+        self.assertEqual([p['clientUserMessageId'] for method,p in fake.calls if method=='turn/start'],['image','next'])
+
     def test_reasoning_summary_metadata_streams_and_reconciles(self):
         s,fake=self.session(); s.state['turnId']='turn-native'
         s.codex_adapter.frame(fake,{'method':'item/reasoning/summaryPartAdded','params':{

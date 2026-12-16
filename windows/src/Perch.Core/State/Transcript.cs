@@ -24,14 +24,15 @@ public sealed class Transcript
     public int Start { get; private set; }
     public int Total { get; private set; }
     public long Revision { get; private set; }
+    /// The revision covered by every page, which can lag the live tail.
+    internal long DeltaRevision { get; private set; }
     public string? SessionId { get; private set; }
     public bool HasOlder => Start > 0;
 
     /// True while an older page has widened the window since the read this transcript
     /// was built from. A delta issued before that widening names positions of the
     /// narrower window, so it is dropped rather than merged — and dropping it must not
-    /// cost the older page: the next read asks for the widened window at the same base
-    /// revision.
+    /// cost the older page: the next read asks for the widened window at DeltaRevision.
     public bool WindowExpanded { get; private set; }
 
     /// A full (paged) snapshot replaces the transcript wholesale.
@@ -42,6 +43,7 @@ public sealed class Transcript
             SessionId = snapshot.Id,
             Messages = snapshot.MessagesOrEmpty,
             Revision = snapshot.Revision,
+            DeltaRevision = snapshot.Revision,
         };
         if (snapshot.History is { } window)
         {
@@ -60,8 +62,8 @@ public sealed class Transcript
 
     /// Applies a delta response onto the current transcript. Returns false (and leaves
     /// the transcript untouched) when the delta does not belong to this history: a
-    /// different session, a replaced epoch, or a base revision that is not exactly the
-    /// one this transcript is at. The caller then re-reads the full page.
+    /// different session, a replaced epoch, or a base revision that does not match the
+    /// held window. The caller then re-reads the full page.
     public bool TryApplyDelta(BridgeSnapshot snapshot, out bool needsFullRead) =>
         TryApplyDelta(snapshot, out needsFullRead, out _);
 
@@ -90,24 +92,20 @@ public sealed class Transcript
             needsFullRead = true;
             return false;
         }
-        if (window.BaseRevision is not { } baseRevision || baseRevision != Revision)
-        {
-            // We missed a tick or are behind; a full read reconciles without dropping
-            // or duplicating anything.
-            needsFullRead = true;
-            return false;
-        }
         if (window.Start != Start)
         {
-            // The window moved while this delta was in flight. When an older page is what
-            // moved it, the delta describes the narrower window we no longer index from
-            // `Start`: drop it and keep the page. Anything else is a base we cannot merge
-            // onto, so re-read.
+            // Widening can change both start and base. Drop an in-flight
+            // narrow delta before checking its now-obsolete base.
             if (WindowExpanded && window.Start > Start)
             {
                 windowMoved = true;
                 return false;
             }
+            needsFullRead = true;
+            return false;
+        }
+        if (window.BaseRevision != DeltaRevision || snapshot.Revision < Revision)
+        {
             needsFullRead = true;
             return false;
         }
@@ -128,7 +126,7 @@ public sealed class Transcript
 
         Messages = merged;
         Total = window.Total;
-        Revision = snapshot.Revision;
+        Revision = DeltaRevision = snapshot.Revision;
         WindowExpanded = false;
         return true;
     }
@@ -157,6 +155,8 @@ public sealed class Transcript
         combined.AddRange(Messages);
         Messages = combined;
         Start = window.Start;
+        // A narrow poll may already have advanced past edits on this page.
+        DeltaRevision = Math.Min(DeltaRevision, page.Revision);
         WindowExpanded = true;
         return true;
     }
@@ -168,7 +168,7 @@ public sealed class Transcript
         Epoch = replaced.Epoch;
         Start = replaced.Start;
         Total = replaced.Total;
-        Revision = replaced.Revision;
+        Revision = DeltaRevision = replaced.Revision;
         SessionId = replaced.SessionId;
         WindowExpanded = false;
     }
