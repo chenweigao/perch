@@ -1,0 +1,55 @@
+{
+  "id": "qa",
+  "provider": "omp",
+  "cwd": "/tmp",
+  "title": "first",
+  "model": "",
+  "busy": false,
+  "archived": false,
+  "updated": 1797033600.0,
+  "revision": 9,
+  "completed": 0,
+  "messages": [
+    {
+      "id": "1:assistant",
+      "role": "assistant",
+      "content": [],
+      "created_at": "1"
+    }
+  ],
+  "interactions": [],
+  "error": null,
+  "permissionMode": "always-ask",
+  "requests": {
+    "A": {
+      "id": "A",
+      "digest": "a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e",
+      "text": "first",
+      "status": "stopped",
+      "error": null
+    },
+    "B": {
+      "id": "B",
+      "digest": "c6c1c9a9c8543f1e4cd980064cf1625eeb61a90703b2464fff039f21682508b3",
+      "text": "next",
+      "status": "queued",
+      "mode": "queue"
+    }
+  },
+  "cancelled": true,
+  "stopRequested": true,
+  "stopAcknowledged": false,
+  "turnId": "A",
+  "turnState": "stopped",
+  "queuePaused": false,
+  "queue": [
+    {
+      "id": "B",
+      "digest": "c6c1c9a9c8543f1e4cd980064cf1625eeb61a90703b2464fff039f21682508b3",
+      "text": "next",
+      "attachments": [],
+      "queuedAt": 1797033600.0,
+      "state": "queued"
+    }
+  ]
+}

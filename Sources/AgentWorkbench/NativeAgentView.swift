@@ -481,6 +481,10 @@ struct NativeRunControls: View {
                         switch message.state {
                         case .unknown:
                             Button("核对并重试") { connection.retry(message.id) }
+                                .disabled(!connection.online)
+                            if message.mode != .steer {
+                                Button("仅移除本地记录") { connection.dismissUnconfirmedPrompt(message.id) }
+                            }
                             Text("先核对原请求的接收状态，避免重复执行。")
                         case .failed:
                             Button("Move to draft") { connection.restoreFailed(message) }
