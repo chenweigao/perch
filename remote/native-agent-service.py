@@ -1038,10 +1038,15 @@ class CodexSessionAdapter:
         # the local paths or image data that may come back in UserInput.
         s=self.session.state; prompts={}
         if s.get('resume')!=s['id']: return prompts
+        pending=s.get('pendingImageMarks',{})
         for key,receipt in s.get('requests',{}).items():
             turn=receipt.get('runtimeTurnId'); text=receipt.get('text')
             # Session.prompt appends one digest per attachment after the text hash.
             if not turn or not isinstance(text,str) or ':' not in receipt.get('digest',''): continue
+            if receipt.get('id')!=key: continue
+            if turn in pending and pending[turn]['id']==key:
+                prompts[turn]=pending[turn]
+                continue
             index=self.session.message_indices.get(key)
             if index is None: continue
             message=s['messages'][index]
@@ -1052,7 +1057,7 @@ class CodexSessionAdapter:
             if not display.startswith(prefix): continue
             marks=display[len(prefix):]
             if marks.startswith('[图片: ') or (marks.startswith('[附件: ') and '\n[图片: ' in marks):
-                prompts[turn]=message
+                prompts[turn]={'id':key,'marks':marks}
         return prompts
     def hydrate(self):
         # A failed read can be followed by a durable error update. Finish paging
@@ -1071,9 +1076,14 @@ class CodexSessionAdapter:
             cursor=page.get('nextCursor')
             if not cursor: break
         prompts=self.sent_image_prompts()
-        self.session.state['messages']=[]; self.session.reset_history_index(); self.parts={}; self.outputs={}
+        # A successful page can omit the request identity or the whole item.
+        # Keep only unclaimed marks across restarts, separate from visible history.
+        s=self.session.state
+        if prompts: s['pendingImageMarks']=prompts
+        else: s.pop('pendingImageMarks',None)
+        s['messages']=[]; self.session.reset_history_index(); self.parts={}; self.outputs={}
         for item,turn,at in items:
-            self.item(item,True,turn_id=turn,history=True,sent_prompt=prompts.get(turn),at=at)
+            self.item(item,True,turn_id=turn,history=True,at=at)
     def text(self, value):
         if value is None: return ''
         if isinstance(value,str): return value
@@ -1111,7 +1121,7 @@ class CodexSessionAdapter:
     def write(self, target, message, identity):
         if target is None: self.session.upsert(message,identity)
         else: self.session.subagents.append(target,clip_subagent_message(copy.deepcopy(normalize(message,identity))))
-    def item(self, item, completed=False, timestamp=None, target=None, turn_id=None, history=False, at=None, sent_prompt=None):
+    def item(self, item, completed=False, timestamp=None, target=None, turn_id=None, history=False, at=None):
         """One Codex item into the main transcript, or into the transcript of the child
         `target`. History leaves a child that looks live unknown."""
         kind=item.get('type'); item_id=item.get('id')
@@ -1130,12 +1140,17 @@ class CodexSessionAdapter:
         if kind=='userMessage':
             text=''.join(part.get('text','') for part in item.get('content') or [] if part.get('type')=='text')
             text=codex_async_reply_display(text) or text
-            receipts=self.session.state.get('requests',{})
+            s=self.session.state
+            receipts=s.get('requests',{})
+            pending=s.get('pendingImageMarks',{})
+            sent_prompt=pending.get(turn_id)
+            prior=store.get(item_id,{})
             client_id=item.get('clientId')
             # A turn may include other user messages (steers). Without clientId
             # only an item id already observed for this request proves ownership.
-            if client_id is None and sent_prompt and receipts[sent_prompt['id']].get('runtimeId')==item_id:
-                client_id=sent_prompt['id']
+            if client_id is None:
+                key=sent_prompt['id'] if sent_prompt else prior.get('imageRequestId')
+                if key and receipts.get(key,{}).get('runtimeId')==item_id: client_id=key
             receipt=receipts.get(client_id)
             if receipt:
                 expected=receipt.get('turnId') if receipt.get('mode')=='steer' else receipt.get('runtimeTurnId')
@@ -1145,16 +1160,28 @@ class CodexSessionAdapter:
                     # the local message's id before its real item arrives.
                     client_id=receipt=None
             identity=client_id or 'codex:'+item_id
+            restore=receipt is not None and sent_prompt is not None and sent_prompt['id']==client_id
             if receipt:
-                if sent_prompt and sent_prompt['id']==client_id:
-                    text=sent_prompt['content'][0]['text']
+                if restore:
+                    caption=receipt['text']
+                    text=(caption+'\n' if caption.strip() else '')+sent_prompt['marks']
+                    del pending[turn_id]
+                    if not pending: del s['pendingImageMarks']
+                    store[item_id]={'imageRequestId':client_id}
                 receipt['runtimeId']=item_id
                 if receipt.get('mode')=='steer': receipt.update(status='consumed',error=None)
                 elif receipt.get('status') in ('submitting','submitted','accepted'): receipt['status']='running'
             # A prompt recorded at send time already carries its attachment marks;
             # Codex echoes the same user message without them, so only foreign or
             # hydrated messages are imported here.
-            if identity not in self.session.message_indices:
+            indices=self.session.message_indices
+            if identity not in indices:
+                # A later echo can identify an anonymous row from this same
+                # turn. Reuse its position so the delta replaces it in place.
+                if restore and prior.get('unboundTurn')==turn_id:
+                    indices[identity]=indices.pop('codex:'+item_id)
+                elif sent_prompt and client_id is None and item.get('clientId') is None:
+                    store[item_id]={'unboundTurn':turn_id}
                 self.session.upsert({'role':'user','content':text,'timestamp':stamp},identity)
             return
         if kind=='agentMessage':
@@ -1358,8 +1385,14 @@ class CodexSessionAdapter:
                         if self.compact_command is not None and params.get('turnId'): self.compact_turn=params['turnId']
                     else: self.settle_compact('completed')
                 key='completedAtMs' if method=='item/completed' else 'startedAtMs'
-                self.item(params.get('item') or {},method=='item/completed',params.get(key),
-                                turn_id=params.get('turnId') or self.session.state.get('turnId')); self.session.touch(method=='item/completed'); return
+                item=params.get('item') or {}
+                turn_id=params.get('turnId') or self.session.state.get('turnId')
+                # The current turn cannot establish ownership of a historical image.
+                if item.get('type')=='userMessage' and (not params.get('turnId') or not thread_id):
+                    pending=self.session.state.get('pendingImageMarks',{}).get(turn_id)
+                    if pending and item.get('clientId') in (None,pending['id']): turn_id=None
+                self.item(item,method=='item/completed',params.get(key),turn_id=turn_id)
+                self.session.touch(method=='item/completed'); return
             if method=='item/agentMessage/delta':
                 item_id=params.get('itemId'); part=self.parts.setdefault(item_id,{'text':''})
                 part['text']=part.get('text','')+params.get('delta','')
@@ -3174,6 +3207,7 @@ class Session:
             if revision == str(self.state['revision']): return {'unchanged':True}
             s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','subagentRoster','queueResumedAfterStop')})
             s['permission']=permission_capability(self.state)
+            s.pop('pendingImageMarks',None)
             s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
             if s.get('partial'): s['messages'].append(normalize(s.pop('partial'),'live'))
             s['subagents']=self.subagents.live()
@@ -3202,6 +3236,7 @@ class Session:
         # history is neither deep-copied nor serialized for every stream tick.
         s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','messages','partial','subagentRoster','queueResumedAfterStop')})
         s['permission']=permission_capability(self.state)
+        s.pop('pendingImageMarks',None)
         s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
         if delta:
             indices = sorted(i for i, version in self.message_versions.items() if first <= i < count and version > since)
