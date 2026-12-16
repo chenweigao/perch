@@ -959,6 +959,7 @@ class CodexSessionAdapter:
         self.parts = {}; self.outputs = {}; self.interactions = {}
         self.child_parts = {}; self.pending = []; self.backfills = {}
         self.compact_command = None; self.compact_turn = None
+        self.finished_compactions = set()  # Unlike prompts, these have no request receipt.
 
     def open_params(self):
         params={'cwd':self.session.state['cwd']} | codex_permission_params(self.session.state['permissionMode'])
@@ -1261,17 +1262,33 @@ class CodexSessionAdapter:
             if method=='thread/compacted':
                 # Deprecated completion signal; current versions send a
                 # contextCompaction item instead, which settles the command there.
+                if params.get('turnId') in self.finished_compactions: return
                 if self.compact_command is not None and params.get('turnId'): self.compact_turn=params['turnId']
                 self.settle_compact('completed'); self.session.touch(True); return
-            if method=='turn/started':
+            if method in ('turn/started','turn/completed'):
                 turn=params.get('turn') or {}; turn_id=turn.get('id')
-                if turn_id: self.session.state['turnId']=turn_id
-                if self.compact_command is not None and self.compact_turn is None: self.compact_turn=turn_id
-                self.session.state['busy']=True; self.session.state['error']=None; self.session.state['updated']=time.time(); self.session.finish('running'); self.session.touch(True); return
-            if method=='turn/completed':
-                turn=params.get('turn') or {}; status=turn.get('status'); error=turn.get('error') or {}
-                compact_turn=self.compact_turn is not None and self.compact_turn==turn.get('id')
-                if compact_turn: self.compact_turn=None
+                s=self.session.state
+                # A late frame from another turn cannot replace or finish the live one.
+                if s['busy'] and s.get('turnId') and turn_id and turn_id!=s['turnId']: return
+                if not s['busy'] and turn_id:
+                    # A finished turn must not claim a pending /compact.
+                    if turn_id==s.get('turnId') or turn_id in self.finished_compactions: return
+                    if any(r.get('runtimeTurnId')==turn_id for r in s.get('requests',{}).values()): return
+                    # Compaction bypasses start_turn and can fail before started.
+                    # A delayed started for the live turn must keep its stop.
+                    if self.compact_command is not None and self.compact_turn is None: self.compact_turn=turn_id
+                    if method=='turn/started' or self.compact_turn==turn_id:
+                        s.pop('queueResumedAfterStop',None)
+                        s.update(turnId=turn_id,error=None,cancelled=False,stopRequested=False,stopAcknowledged=False)
+                if method=='turn/started':
+                    if not turn_id: return
+                    s.update(turnId=turn_id,busy=True,error=None,updated=time.time())
+                    self.session.finish('running'); self.session.touch(True); return
+                status=turn.get('status'); error=turn.get('error') or {}
+                compact_turn=self.compact_turn is not None and self.compact_turn==turn_id
+                if compact_turn:
+                    self.finished_compactions.add(turn_id)
+                    self.compact_turn=None
                 # Children run their own turns, so their pending requests stay; an
                 # async question is not turn-bound either and waits for its reply.
                 self.session.state['busy']=False; self.session.state['updated']=time.time()
@@ -1293,6 +1310,7 @@ class CodexSessionAdapter:
                 self.session.touch(True); return
             if method in ('item/started','item/completed'):
                 if (params.get('item') or {}).get('type') == 'contextCompaction':
+                    if params.get('turnId') in self.finished_compactions: return
                     if method=='item/started':
                         self.session.state['context'] = None
                         if self.compact_command is not None and params.get('turnId'): self.compact_turn=params['turnId']
@@ -1420,6 +1438,7 @@ class CodexSessionAdapter:
             self.client=None; self.attached=False
             if self.session.deleted or not failure: return
             self.session.state['error']=failure
+            self.settle_compact('unknown',failure)
             if self.session.state['busy']:
                 self.session.finish('unknown'); self.session.state['busy']=False
             # Children ran inside that app-server and ended with it, unobserved.
@@ -2423,14 +2442,15 @@ class Session:
             receipt=receipts[request_id]
             if receipt['digest']!=digest: raise ValueError('requestId 已用于另一条消息')
             return copy.deepcopy(receipt)
-        if s['busy'] and body.get('queue'):
-            # A turn is running. `queue` asks for the message to wait in this session's
-            # own persisted queue instead of being refused, so it is delivered in order
-            # when the turn settles — even if the client that queued it has exited.
+        # The next turn already belongs to the queue head, even if a new
+        # prompt takes LOCK before the drain thread does after a resume.
+        busy = (s['busy'] or self.codex_adapter.compact_command is not None
+                or (not s.get('queuePaused') and bool(self.queue_entries())))
+        if busy and body.get('queue'):
             if s['archived']: raise ValueError('会话已归档')
             if not text.strip() and not attachments: raise ValueError('消息不能为空')
             return self.enqueue(request_id,text,digest,self.store_attachments(request_id,attachments) if attachments else [])
-        if s['busy'] or s['archived']: raise ValueError('会话正在运行或已归档')
+        if busy or s['archived']: raise ValueError('会话正在运行或已归档')
         if not text.strip() and not attachments: raise ValueError('消息不能为空')
         return self.start_turn(request_id,text,digest,self.store_attachments(request_id,attachments) if attachments else [])
 
@@ -2446,6 +2466,7 @@ class Session:
             receipt={'id':request_id,'digest':digest,'text':text}
             receipts[request_id]=receipt
         receipt['status']='submitting'
+        s.pop('queueResumedAfterStop', None)
         s.update(busy=True,error=None,cancelled=False,stopRequested=False,stopAcknowledged=False,
                  updated=time.time(),turnId=request_id,turnState='submitting')
         content=text
@@ -2547,6 +2568,9 @@ class Session:
         s = self.state
         entries = s.setdefault('queue', [])
         if not isinstance(entries, list): s['queue'] = entries = []
+        # A stop with no waiting messages had no queue to pause. A first
+        # message arriving before the turn settles still needs a resume.
+        if not entries and s.get('stopRequested'): s['queuePaused'] = True
         entries.append({'id': request_id, 'digest': digest, 'text': text, 'attachments': stored,
                         'queuedAt': time.time(), 'state': 'queued'})
         receipt = {'id': request_id, 'digest': digest, 'text': text, 'status': 'queued', 'mode': 'queue'}
@@ -2561,6 +2585,7 @@ class Session:
         s = self.state
         changed = not s.get('queuePaused')
         s['queuePaused'] = True
+        s.pop('queueResumedAfterStop', None)
         for entry in self.queue_entries():
             if not isinstance(entry, dict) or entry.get('state') != 'queued': continue
             entry['state'] = 'parked'
@@ -2583,7 +2608,12 @@ class Session:
             if isinstance(receipt, dict) and receipt.get('status') == 'parked':
                 receipt['status'] = 'queued'; receipt.pop('error', None)
             changed = True
-        if changed: self.touch(True)
+        if changed:
+            # Persist consent with the queue, even if the stop is still in
+            # flight and the adapter needs stopRequested until it settles.
+            if s.get('stopRequested') and s.get('turnId') and self.queue_entries():
+                s['queueResumedAfterStop'] = s['turnId']
+            self.touch(True)
         self.ensure_drain()
 
     def cancel_queued(self, request_id):
@@ -2613,7 +2643,8 @@ class Session:
         s = self.state
         entries = self.queue_entries()
         if self.deleted or s.get('queuePaused') or not entries: return False
-        if s['busy'] or s['archived'] or s.get('stopRequested'): return False
+        # Acknowledged /compact owns the turn even before turn/started names it.
+        if s['busy'] or s['archived'] or self.codex_adapter.compact_command is not None: return False
         entry = entries[0]
         if not isinstance(entry, dict) or entry.get('state') != 'queued': return False
         s['queue'] = entries[1:]
@@ -2650,9 +2681,11 @@ class Session:
                 # A message that went out leaves the session busy; the next pass waits
                 # for the turn to settle rather than spinning on it.
                 if self.drain_queue(): continue
-                if self.deleted or self.state.get('queuePaused') or not self.queue_entries(): break
+                if self.deleted or self.state.get('queuePaused') or not self.queue_entries():
+                    # A concurrent resume must see that it needs a new worker.
+                    self.drain_thread = None
+                    return
             with WATCH: WATCH.wait(0.25)
-        self.drain_thread = None
 
     def launch(self):
         s = self.state
@@ -3098,7 +3131,7 @@ class Session:
         paged = turns is not None or start is not None or before is not None
         if not paged:
             if revision == str(self.state['revision']): return {'unchanged':True}
-            s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','subagentRoster')})
+            s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','subagentRoster','queueResumedAfterStop')})
             s['permission']=permission_capability(self.state)
             s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
             if s.get('partial'): s['messages'].append(normalize(s.pop('partial'),'live'))
@@ -3126,7 +3159,7 @@ class Session:
         if delta and since == self.state['revision']: return {'unchanged':True}
         # Copy metadata and only the requested page/changed messages. Completed
         # history is neither deep-copied nor serialized for every stream tick.
-        s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','messages','partial','subagentRoster')})
+        s=copy.deepcopy({k:v for k,v in self.state.items() if k not in ('requests','messages','partial','subagentRoster','queueResumedAfterStop')})
         s['permission']=permission_capability(self.state)
         s['queue']=self.queue_view(); s['queuePaused']=bool(self.state.get('queuePaused'))
         if delta:
@@ -3150,6 +3183,11 @@ def load():
         # record what was waiting before the list is cleared.
         restored.record_expired_interactions('服务重启')
         s['interactions']=[]
+        # Older bridges could enqueue after abort without pausing. Even an
+        # explicit queuePaused=false may come from before that stop.
+        if (s.get('stopRequested') and restored.queue_entries() and not s.get('queuePaused')
+                and (not s.get('turnId') or s.get('queueResumedAfterStop') != s['turnId'])):
+            restored.pause_queue('已停止，排队消息未发送')
         restored.persist(); SESSIONS[s['id']]=restored
         for receipt in s.get('requests',{}).values():
             if receipt['status'] in ('submitting','submitted','accepted','running'): receipt['status']='unknown'
@@ -3440,11 +3478,10 @@ class Handler(BaseHTTPRequestHandler):
                                         else: raise ValueError('会话尚未完成握手，请稍候')
                                 else:
                                     s.send({'type':'abort','turnId':body['turnId']})
-                                s.state['stopRequested']=True; s.touch(True)
-                                # A stop parks whatever was waiting for the next turn:
-                                # the text is kept, nothing is sent, and nothing resumes
-                                # on its own.
+                                # Persist the pause before recording the stop so a
+                                # restart cannot drain a queue we just stopped.
                                 if s.queue_entries(): s.pause_queue('已停止，排队消息未发送')
+                                s.state['stopRequested']=True; s.touch(True)
                         elif action=='answer':
                             if 'planRevision' in body:
                                 s.answer_plan(body)

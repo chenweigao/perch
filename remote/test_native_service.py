@@ -1309,6 +1309,102 @@ class CodexHandlerContractTests(unittest.TestCase):
         self.s.state['busy']=True
         self.assertEqual(self.request('/sessions/native-thread/command',{'name':'compact'})[0],400)
         self.assertNotIn(('thread/compact/start',{'threadId':'native-thread'}),self.fake.calls)
+    def test_codex_compact_reserves_the_turn_until_started_or_disconnected(self):
+        path='/sessions/native-thread/'
+        self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+        prompt={'requestId':'X','text':'next'}
+        with patch.object(broker.threading,'Thread'):
+            self.assertEqual(self.request(path+'prompt',prompt)[0],400)
+            self.assertEqual(self.request(path+'prompt',dict(prompt,queue=True))[1]['status'],'queued')
+            self.assertFalse(self.s.drain_queue())
+            self.s.codex_adapter.exit(self.fake,'disconnected')
+            self.assertEqual(self.s.state['commandResult']['status'],'unknown')
+            replacement=FakeCodex()
+            with patch.object(broker,'CodexAppServer',return_value=replacement):
+                self.assertTrue(self.s.drain_queue())
+            self.assertEqual([p['clientUserMessageId'] for m,p in replacement.calls if m=='turn/start'],['X'])
+    def test_finished_compaction_notifications_cannot_release_the_next_turn(self):
+        path='/sessions/native-thread/'
+        self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+        self.compact_frames('old')
+        self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+        with patch.object(broker.threading,'Thread'):
+            self.assertEqual(self.request(path+'prompt',{'requestId':'X','text':'next','queue':True})[1]['status'],'queued')
+            for method in ('item/started','item/completed','thread/compacted'):
+                params={'threadId':'native-thread','turnId':'old'}
+                if method!='thread/compacted': params['item']={'type':'contextCompaction','id':'compact-item'}
+                self.s.codex_adapter.frame(self.fake,{'method':method,'params':params})
+                self.assertEqual(self.s.state['commandResult']['status'],'running',method)
+                self.assertFalse(self.s.drain_queue(),method)
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/started','params':{'turn':{'id':'new','status':'inProgress'}}})
+            self.assertEqual(self.request(path+'abort',{'turnId':'new'})[0],200)
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{'turn':{'id':'new','status':'interrupted'}}})
+            self.assertEqual(self.s.state['commandResult']['status'],'failed')
+            self.assertEqual([p['turnId'] for m,p in self.fake.calls if m=='turn/interrupt'],['new'])
+            self.assertEqual(self.request(path+'requests/X')[1]['status'],'parked')
+            self.assertFalse(self.s.drain_queue())
+    def test_codex_compact_can_fail_before_started_without_changing_the_previous_receipt(self):
+        path='/sessions/native-thread/'
+        def finish(turn,status):
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{'turn':{'id':turn,'status':status}}})
+        self.assertEqual(self.request(path+'prompt',{'requestId':'T','text':'first'})[0],200)
+        finish('turn-native','completed')
+        for status in ('interrupted','failed'):
+            self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+            finish('compact-'+status,status)
+            self.assertEqual(self.s.state['commandResult']['status'],'failed')
+            self.assertFalse(self.s.state['busy'])
+            self.assertEqual(self.request(path+'requests/T')[1]['status'],'completed')
+        self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+        self.s.codex_adapter.frame(self.fake,{'method':'turn/started','params':{'turn':{'id':'compact-interrupted'}}})
+        self.assertFalse(self.s.state['busy'])
+        self.compact_frames()
+        self.assertEqual(self.s.state['commandResult']['status'],'completed')
+        self.assertEqual(self.s.summary()['completed'],1)
+    def test_codex_compact_after_stop_can_be_stopped_and_parks_the_resumed_queue(self):
+        path='/sessions/native-thread/'
+        def stop(turn):
+            return self.request(path+'abort',{'turnId':turn})[0]
+        def started(turn):
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/started','params':{'turn':{'id':turn,'status':'inProgress'}}})
+        with patch.object(broker.threading,'Thread'):
+            self.assertEqual(self.request(path+'prompt',{'requestId':'T','text':'first'})[0],200)
+            self.assertEqual(self.request(path+'prompt',{'requestId':'X','text':'next','queue':True})[1]['status'],'queued')
+            self.assertEqual(stop('turn-native'),200)
+            started('turn-native')  # the start notification can follow the interrupt
+            self.assertEqual(stop('turn-native'),200)
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{
+                'turn':{'id':'turn-native','status':'interrupted'}}})
+            self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+            started('compact-turn')
+            self.assertEqual(self.request(path+'queue',{'action':'resume'})[0],200)
+            self.assertEqual(stop('turn-native'),400)
+            self.assertEqual(stop('compact-turn'),200)
+            started('compact-turn')
+            self.assertEqual(stop('compact-turn'),200)
+            self.assertEqual([p['turnId'] for m,p in self.fake.calls if m=='turn/interrupt'],['turn-native','compact-turn'])
+            self.compact_frames()
+            self.assertTrue(self.s.summary()['queuePaused'])
+            self.assertEqual(self.request(path+'requests/X')[1]['status'],'parked')
+            self.assertFalse(self.s.drain_queue())
+            self.assertEqual([p['clientUserMessageId'] for m,p in self.fake.calls if m=='turn/start'],['T'])
+    def test_late_prompt_frames_cannot_take_over_a_compaction(self):
+        path='/sessions/native-thread/'
+        def frame(method,turn,status):
+            self.s.codex_adapter.frame(self.fake,{'method':method,'params':{'turn':{'id':turn,'status':status}}})
+        self.assertEqual(self.request(path+'prompt',{'requestId':'T','text':'first'})[0],200)
+        frame('turn/completed','turn-native','completed')
+        self.assertEqual(self.request(path+'command',{'name':'compact'})[0],200)
+        frame('turn/started','turn-native','inProgress')
+        self.assertFalse(self.s.state['busy'])
+        frame('turn/started','compact-turn','inProgress')
+        frame('turn/started','turn-native','inProgress')
+        frame('turn/completed','turn-native','completed')
+        self.assertEqual(self.s.state['turnId'],'compact-turn')
+        self.assertTrue(self.s.state['busy'])
+        self.assertEqual(self.request(path+'requests/T')[1]['status'],'completed')
+        frame('turn/completed','compact-turn','completed')
+        self.assertEqual(self.s.summary()['completed'],1)
     def test_context_window_failure_names_compact_as_the_way_out(self):
         self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{'turn':{'id':'turn-full','status':'failed',
             'error':{'message':"Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."}}}})
@@ -1409,6 +1505,23 @@ class CodexHandlerContractTests(unittest.TestCase):
             sid=created['id']
             self.assertEqual(self.request('/sessions/'+sid+'/model',{'provider':'openai','model':'gpt'})[0],200)
             self.assertEqual(self.request('/sessions/'+sid+'/thinking',{'level':'high'})[0],200)
+    def test_resumed_queue_precedes_a_prompt_that_beats_the_drain_thread(self):
+        path='/sessions/native-thread'
+        self.fake.results['turn/start']=[{'turn':{'id':tid,'status':'inProgress'}} for tid in ('t1','t2')]
+        with patch.object(broker.threading,'Thread'):
+            self.assertEqual(self.request(path+'/prompt',{'requestId':'A','text':'first'})[0],200)
+            self.assertEqual(self.request(path+'/prompt',{'requestId':'B','text':'next','queue':True})[1]['status'],'queued')
+            self.assertEqual(self.request(path+'/abort',{'turnId':'t1'})[0],200)
+            self.s.codex_adapter.frame(self.fake,{'method':'turn/completed','params':{
+                'threadId':'native-thread','turn':{'id':'t1','status':'interrupted'}}})
+            self.assertFalse(self.s.drain_queue())
+            self.assertEqual(self.request(path+'/queue',{'action':'resume'})[0],200)
+            third={'requestId':'C','text':'third'}
+            self.assertEqual(self.request(path+'/prompt',third)[0],400)
+            self.assertEqual(self.request(path+'/prompt',dict(third,queue=True))[1]['status'],'queued')
+            self.assertTrue(self.s.drain_queue())
+        self.assertEqual([p['clientUserMessageId'] for m,p in self.fake.calls if m=='turn/start'],['A','B'])
+        self.assertEqual([e['id'] for e in self.s.queue_view()],['C'])
     def test_model_effort_interrupt_archive_and_delete_use_native_contracts(self):
         catalog=[{'id':'gpt-codex','provider':'codex','name':'GPT Codex','thinking':['medium','ultra'],'defaultThinking':'medium'}]
         with patch.object(broker,'codex_catalog',return_value=catalog):
@@ -2027,6 +2140,33 @@ class HandlerContractTests(unittest.TestCase):
         self.prompt(); self.request('/sessions/contract/abort',{'turnId':'one'})
         self.s.event({'type':'agent_end'})
         self.assertEqual(self.s.summary()['turnState'],'completed')
+    def test_early_queue_resume_waits_for_the_terminal_event(self):
+        self.prompt()
+        with patch.object(broker.threading,'Thread'):
+            self.s.prompt({'text':'next','requestId':'two','queue':True})
+            self.assertEqual(self.request('/sessions/contract/abort',{'turnId':'one'})[0],200)
+            self.assertEqual(self.request('/sessions/contract/queue',{'action':'resume'})[0],200)
+            self.assertTrue(self.s.state['stopRequested'])
+            self.assertEqual(json.loads(self.s.path.read_text())['queueResumedAfterStop'],'one')
+            self.assertNotIn('queueResumedAfterStop',self.s.snapshot())
+            self.assertNotIn('queueResumedAfterStop',self.s.snapshot(turns=1))
+            self.s.event({'type':'message_end','message':{'role':'assistant','timestamp':1,'stopReason':'aborted','content':[]}})
+            self.assertFalse(self.s.drain_queue())
+            self.s.event({'type':'agent_end'})
+            self.assertTrue(self.s.drain_queue())
+            self.assertNotIn('queueResumedAfterStop',json.loads(self.s.path.read_text()))
+        self.assertEqual(self.s.state['requests']['one']['status'],'stopped')
+        self.assertEqual([m['id'] for m in self.sent if m['type']=='prompt'],['one','two'])
+    def test_first_message_queued_during_stop_also_waits_for_resume(self):
+        self.prompt()
+        self.assertEqual(self.request('/sessions/contract/abort',{'turnId':'one'})[0],200)
+        with patch.object(broker.threading,'Thread'):
+            self.s.prompt({'text':'next','requestId':'two','queue':True})
+            self.s.event({'type':'agent_end'})
+            self.assertFalse(self.s.drain_queue())
+            self.assertTrue(self.s.summary()['queuePaused'])
+            self.s.resume_queue()
+            self.assertTrue(self.s.drain_queue())
     def test_discovery_does_not_block_other_requests(self):
         responses=[]
         def models(*args,**kwargs):
@@ -3915,14 +4055,14 @@ class NextTurnQueueTests(unittest.TestCase):
         self.assertNotIn('attachments',json.dumps(s.queue_view()))
         self.assertNotIn('attachments',json.dumps(s.snapshot()['queue']))
         self.assertIn('a.txt',json.dumps(s.state['queue']))
-    def test_stopping_parks_the_queue_and_nothing_is_sent(self):
+    def test_explicit_pause_keeps_the_queue_parked_until_resume(self):
         s=self.session(); s.state['busy']=True
         s.prompt({'text':'第一条','requestId':'q-1','queue':True})
-        s.pause_queue('已停止，排队消息未发送')
+        s.pause_queue()
         self.assertTrue(s.state['queuePaused'])
         self.assertEqual(s.queue_view()[0]['state'],'parked')
         self.assertEqual(s.state['requests']['q-1']['status'],'parked')
-        s.state['busy']=False; s.state['stopRequested']=False; s.touch(True)
+        s.event({'type':'agent_end'})
         self.assertFalse(s.drain_queue())                    # parked: nothing goes out on its own
         self.assertEqual(self.sent,[])
         s.resume_queue()
@@ -3947,6 +4087,12 @@ class NextTurnQueueTests(unittest.TestCase):
         self.assertEqual([e['state'] for e in s.queue_view()],['parked','parked'])
         self.assertEqual(s.state['requests']['q-1']['status'],'parked')
         self.assertIn('远端进程已退出',s.state['requests']['q-1']['error'])
+        s.send=self.sent.append
+        self.assertFalse(s.drain_queue())
+        s.resume_queue()
+        self.assertTrue(s.drain_queue())
+        self.assertEqual([m['id'] for m in self.sent],['q-1'])
+        self.assertEqual(self.queued(s),['q-2'])
     def test_the_queue_survives_a_bridge_restart(self):
         s=self.session('restarted'); s.state['busy']=True
         s.prompt({'text':'第一条','requestId':'q-1','queue':True})
@@ -3959,6 +4105,33 @@ class NextTurnQueueTests(unittest.TestCase):
             restored.process=type('Process',(),{'poll':lambda self:None})()
             self.assertTrue(restored.drain_queue())
         self.assertEqual([m['message'] for m in self.sent],['第一条'])
+    def test_v24_stop_with_an_unpaused_queue_requires_a_fresh_resume(self):
+        # Written by 1bbb3939: pause/resume an empty queue, abort A, enqueue B
+        # before agent_end. queuePaused=false predates the stop.
+        fixture=pathlib.Path(__file__).with_name('fixtures')/'stopped-queue-v24.json'
+        path=self.root/'sessions'/'qa.json'
+        path.parent.mkdir()
+        shutil.copyfile(fixture,path)
+        with patch.object(broker,'SESSIONS',{}):
+            broker.load()
+            s=broker.SESSIONS['qa']
+            disk=json.loads(path.read_text())
+            self.assertTrue(disk['queuePaused'])
+            self.assertEqual(disk['queue'][0]['state'],'parked')
+            self.assertEqual(disk['requests']['B']['status'],'parked')
+            self.assertFalse(s.drain_queue())
+            s.resume_queue()
+            s.pause_queue()
+            self.assertNotIn('queueResumedAfterStop',json.loads(path.read_text()))
+            s.resume_queue()
+            # Restart again after the explicit resume, before the worker runs.
+            broker.load()
+            restored=broker.SESSIONS['qa']
+            restored.send=self.sent.append
+            restored.process=type('Process',(),{'poll':lambda self:None})()
+            self.assertTrue(restored.drain_queue())
+            self.assertFalse(restored.drain_queue())
+            self.assertEqual([(m['id'],m['message']) for m in self.sent],[('B','next')])
     def test_the_queue_keeps_draining_without_a_client(self):
         self.thread_guard.stop()                             # let the real drain thread run
         s=self.session(); s.state['busy']=True
