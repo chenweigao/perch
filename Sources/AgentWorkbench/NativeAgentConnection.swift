@@ -537,6 +537,8 @@ final class NativeAgentConnection {
             switch message.state {
             case .submitting, .accepted, .running, .unknown:
                 let receipt: NativeRequestReceipt = try await request("/sessions/\(message.session.terminalID)/requests/\(message.id)")
+                // A delayed miss must not undo a newer receipt or an explicit retry.
+                if receipt.status == "notFound", queue.message(message.id)?.state != message.state { continue }
                 apply(receipt)
             default: break
             }
@@ -1053,14 +1055,15 @@ final class NativeAgentConnection {
                 queue.markDelivered(receipt.id); return
             }
             next = .failed(receipt.error ?? L("运行时拒绝消息"))
-        case "notFound": next = .failed(L("服务端没有受理记录，可移回草稿后发送"))
+        case "notFound" where message.mode == .steer:
+            next = .failed(L("服务端没有受理记录，可移回草稿后发送"))
         default:
-            // An interrupted turn whose prompt is already on screen is fully
-            // represented by the transcript; keeping the local copy would block
-            // every later send behind an entry nobody can see.
-            if snapshot?.messages.contains(where: { $0.id == receipt.id }) == true {
+            // A lookup can beat prompt registration, even repeatedly. Only a
+            // matching echo can clear the local blocker while the receipt is missing.
+            if snapshot?.id == sessionID, snapshot?.messages.contains(where: { $0.id == receipt.id }) == true {
                 queue.markDelivered(receipt.id); return
             }
+            if receipt.status == "notFound", case .unknown = message.state { return }
             next = .unknown(receipt.error ?? L("请同步并核对会话，暂勿重复提交"))
         }
         if receipt.mode != "steer", ["submitting", "submitted", "accepted", "running"].contains(receipt.status) {
@@ -1088,8 +1091,16 @@ final class NativeAgentConnection {
         queue.resume(reference); deliver(reference.terminalID)
     }
     func retry(_ messageID: String) {
-        guard let message = queue.retry(messageID) else { return }
+        guard online, let message = queue.retry(messageID) else { return }
         deliver(message.session.terminalID)
+    }
+    func dismissUnconfirmedPrompt(_ id: String) {
+        guard let message = queue.message(id), message.mode != .steer, case .unknown = message.state else { return }
+        // A new send lifts the pause, so park older drafts until explicit resume.
+        if queue.items(for: message.session).contains(where: { $0.state == .draftQueued }) {
+            queue.pauseForStop(message.session)
+        }
+        queue.markDelivered(id)
     }
     func restoreFailed(_ message: OutboundMessage) {
         guard queue.removeFailed(message.id) else { return }
