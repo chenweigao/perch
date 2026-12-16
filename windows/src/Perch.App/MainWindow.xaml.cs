@@ -78,6 +78,15 @@ public partial class MainWindow : Window
             await _viewModel.CancelQueuedAsync(row);
     }
 
+    private async void DismissUncertain_Click(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is QueuedRow row)
+            await _viewModel.DismissUncertainAsync(row, () => MessageBox.Show(this,
+                $"请先核对原会话。消息可能已送达。\n\n请求 ID {row.Id}\n\n" +
+                "移除只会删除桥接队列里的这条记录，不会取消远端任务。若消息尚未送达，它将不会发出。其余消息仍暂停。\n\n确认移除吗？",
+                "移除排队记录", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes);
+    }
+
     /// Reads one older page. The page is prepended above what the reader is looking at,
     /// so the scroll position moves down by exactly the height that was added and the
     /// message they were reading stays where it was.

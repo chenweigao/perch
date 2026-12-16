@@ -43,7 +43,8 @@
       "id": "req-queue-1",
       "text": "排队消息：中文 🚀 & \"引号\"",
       "queuedAt": 1760000000.0,
-      "state": "parked"
+      "state": "parked",
+      "deliveryUncertain": false
     }
   ],
   "queuePaused": true,

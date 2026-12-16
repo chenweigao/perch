@@ -74,7 +74,9 @@ STEPS = [
     ("Queue", "With a turn running, send a message with 排队发送: it must appear in the queue panel and wait, "
               "never steering the live turn. Click 取消回合: the queue must park (text kept, nothing sent) and "
               "stay parked until 恢复队列. A second client on the same session must show the same entries. "
-              "取消这条 on one entry must remove only that message. Queueing while offline must be refused."),
+              "取消这条 on one entry must remove only that message. Queueing while offline must be refused. "
+              "With a synthetic lost Codex acknowledgement, the head must offer only 移除排队记录…. "
+              "Decline to keep both entries, then confirm to drop only the head. The tail waits for 恢复队列."),
 ]
 
 README_STEP = re.compile(r"^\s*(\d+)\. \*\*(.+?)\.\*\*", re.M)

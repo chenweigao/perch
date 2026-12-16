@@ -181,6 +181,53 @@ public class QueueTests
     }
 
     [Fact]
+    public async Task OnlyAnExplicitReviewCanDismissAnUncertainHead()
+    {
+        var bridge = QueueBridge("session-snapshot-queue-uncertain.json");
+        var controller = await OnlineQueueController(bridge);
+        var reviewed = controller.Snapshot!;
+        Assert.True(reviewed.QueueOrEmpty[0].DeliveryUncertain);
+        Assert.False(reviewed.QueueOrEmpty[1].DeliveryUncertain);
+        await Assert.ThrowsAsync<PerchException>(() => controller.QueueActionAsync(QueueAction.Resume));
+        await Assert.ThrowsAsync<PerchException>(() => controller.QueueActionAsync(QueueAction.Cancel, "B"));
+        await Assert.ThrowsAsync<PerchException>(() => controller.QueueActionAsync(QueueAction.DismissUncertain, "B"));
+        await Assert.ThrowsAsync<PerchException>(() =>
+            controller.QueueActionAsync(QueueAction.DismissUncertain, "C", reviewed: reviewed));
+        await Assert.ThrowsAsync<PerchException>(() => controller.QueueActionAsync(QueueAction.DismissUncertain,
+            "B", reviewed: reviewed with { Revision = reviewed.Revision - 1 }));
+        await Assert.ThrowsAsync<PerchException>(() => controller.QueueActionAsync(QueueAction.DismissUncertain,
+            "B", reviewed: reviewed with { Id = "other-session" }));
+        Assert.Equal(0, bridge.QueueCalls);
+
+        await controller.QueueActionAsync(QueueAction.DismissUncertain, "B", reviewed: reviewed);
+        Assert.Equal(1, bridge.QueueCalls);
+        using var document = JsonDocument.Parse(BridgeJson.Write(bridge.LastQueueBody!));
+        Assert.Equal("dismissUncertain", document.RootElement.GetProperty("action").GetString());
+        Assert.Equal("B", document.RootElement.GetProperty("requestId").GetString());
+        Assert.Equal(reviewed.Revision, document.RootElement.GetProperty("revision").GetInt64());
+
+        controller.MarkOffline();
+        await Assert.ThrowsAsync<PerchException>(() =>
+            controller.QueueActionAsync(QueueAction.DismissUncertain, "B", reviewed: reviewed));
+        Assert.Equal(1, bridge.QueueCalls);
+    }
+
+    [Fact]
+    public async Task AnOlderCodexBridgeDoesNotReceiveUnsafeQueueActions()
+    {
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(Fixtures.Raw("session-snapshot-queue-parked.json"))!;
+        legacy["queue"]![0]!.AsObject().Remove("deliveryUncertain");
+        var bridge = QueueBridge().WithJson(QueueSessionPath, legacy.ToJsonString());
+        var controller = await OnlineQueueController(bridge);
+        var id = Assert.Single(controller.QueuedMessages).Id;
+        await Assert.ThrowsAsync<PerchException>(() => controller.QueueActionAsync(QueueAction.Resume));
+        await Assert.ThrowsAsync<PerchException>(() => controller.QueueActionAsync(QueueAction.Cancel, id));
+        await Assert.ThrowsAsync<PerchException>(() =>
+            controller.QueueActionAsync(QueueAction.DismissUncertain, id, reviewed: controller.Snapshot));
+        Assert.Equal(0, bridge.QueueCalls);
+    }
+
+    [Fact]
     public async Task PauseAndResumeCarryOnlyTheirOwnAction()
     {
         var bridge = QueueBridge("session-snapshot-queue-parked.json");

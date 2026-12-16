@@ -14,12 +14,13 @@ public enum ConnectionState
 /// What the reader may ask the bridge to do with its own next-turn queue. Nothing here
 /// sends a waiting message by itself: `Resume` lifts a park and lets the bridge drain in
 /// order, `Pause` parks everything, and `Cancel` drops one message that has not been
-/// handed to a runtime yet.
+/// handed to a runtime yet. DismissUncertain only removes a reviewed queue entry.
 public enum QueueAction
 {
     Resume,
     Pause,
     Cancel,
+    DismissUncertain,
 }
 
 /// Raised on any change the UI should reflect. The controller mutates state on the
@@ -433,29 +434,45 @@ public sealed class SessionController
     /// rather than retried. Nothing is sent by `Resume` itself — the bridge drains in
     /// order, and only when no turn is running.
     public async Task QueueActionAsync(QueueAction action, string? requestId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, BridgeSnapshot? reviewed = null)
     {
         if (!IsOnline) throw new PerchException("尚未连接到桥接服务；队列未改动，请连接后重试。");
         var id = SelectedId ?? throw new PerchException("请先选择一个会话。");
+        var snapshot = Snapshot;
+        var head = snapshot?.QueueOrEmpty.FirstOrDefault();
+        long? revision = null;
         var wire = action switch
         {
             QueueAction.Resume => "resume",
             QueueAction.Pause => "pause",
             QueueAction.Cancel => "cancel",
+            QueueAction.DismissUncertain => "dismissUncertain",
             _ => throw new PerchException("未知的队列操作。"),
         };
-        if (action == QueueAction.Cancel)
+        if (action == QueueAction.DismissUncertain)
         {
-            if (string.IsNullOrEmpty(requestId))
-                throw new PerchException("请先选择要取消的排队消息。");
-            // Only an entry this client is looking at may be cancelled: the queue is
-            // shared, and a blind cancel would drop a message the reader cannot see.
-            if (!QueuedMessages.Any(q => string.Equals(q.Id, requestId, StringComparison.Ordinal)))
+            // Polling can replace the selection or snapshot while the dialog is open.
+            if (reviewed?.Id != id || snapshot?.Id != id || snapshot.Revision != reviewed.Revision ||
+                snapshot.QueuePaused != true || head?.DeliveryUncertain != true ||
+                string.IsNullOrEmpty(requestId) || head.Id != requestId ||
+                reviewed.QueueOrEmpty.FirstOrDefault()?.Id != requestId)
+                throw new PerchException("队首或会话已变化，请刷新后重新核对。");
+            revision = reviewed.Revision;
+        }
+        else if (action is QueueAction.Cancel or QueueAction.Resume)
+        {
+            var entry = action == QueueAction.Resume ? head :
+                snapshot?.QueueOrEmpty.FirstOrDefault(q => q.Id == requestId);
+            if (snapshot?.Id != id || entry is null || string.IsNullOrEmpty(entry.Id))
                 throw new PerchException("该消息已不在排队中，请同步会话后重试。");
+            if (!entry.IsKnownUnsent(snapshot.Provider))
+                throw new PerchException(entry.DeliveryUncertain == true
+                    ? "消息可能已送达，请核对原会话后单独移除排队记录。"
+                    : "旧版桥接服务无法确认消息是否送达，请先升级桥接服务。");
         }
         try
         {
-            await _client.QueueActionAsync(id, wire, requestId, reason: null, cancellationToken: cancellationToken)
+            await _client.QueueActionAsync(id, wire, requestId, cancellationToken: cancellationToken, revision: revision)
                 .ConfigureAwait(false);
         }
         catch (BridgeException ex)

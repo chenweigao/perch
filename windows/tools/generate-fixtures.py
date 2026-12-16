@@ -290,6 +290,17 @@ def main():
         except ValueError as error:
             write('error-queue-cancel-missing.json', {'status': 400, 'body': {'error': str(error)}})
 
+        # A lost turn/start acknowledgement retains the head and a safe tail.
+        queued, fake = codex_session(broker, 'ses-queue', '排队会话', '/home/developer/repo')
+        queued.state['busy'] = True
+        with patch.object(broker.Session, 'ensure_drain', lambda self: None):
+            for key in ('B', 'C'):
+                queued.prompt({'requestId': key, 'text': key, 'queue': True})
+        queued.state['busy'] = False
+        with patch.object(fake, 'request', side_effect=ValueError('EOF')):
+            queued.drain_queue()
+        write('session-snapshot-queue-uncertain.json', queued.snapshot())
+
     write('error-unauthorized.json', {'status': 401, 'body': {'error': 'Unauthorized'}})
     write('error-bad-request.json', {'status': 400, 'body': {'error': '轮次已变化，请重新同步'}})
     folder.cleanup()

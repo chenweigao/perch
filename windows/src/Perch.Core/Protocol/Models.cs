@@ -64,9 +64,14 @@ public sealed record QueuedMessage(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("text")] string Text,
     [property: JsonPropertyName("queuedAt")] double? QueuedAt,
-    [property: JsonPropertyName("state")] string? State)
+    [property: JsonPropertyName("state")] string? State,
+    [property: JsonPropertyName("deliveryUncertain")] bool? DeliveryUncertain = null)
 {
     public bool IsParked => string.Equals(State, "parked", StringComparison.Ordinal);
+
+    // Older Codex bridges cannot distinguish an unsent draft from a lost ACK.
+    public bool IsKnownUnsent(string provider) => DeliveryUncertain == false ||
+        (DeliveryUncertain is null && provider != "codex");
 }
 
 public sealed record SessionCatalog(

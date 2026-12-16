@@ -72,27 +72,36 @@ public sealed class QueuedRow : Observable
     private string _text = string.Empty;
     private bool _isParked;
 
-    public QueuedRow(QueuedMessage message)
+    public QueuedRow(QueuedMessage message, BridgeSnapshot snapshot)
     {
         Id = message.Id;
-        Update(message);
+        Update(message, snapshot);
     }
 
     public string Id { get; }
+    public BridgeSnapshot Snapshot { get; private set; } = null!;
+    public bool CanCancel { get; private set; }
+    public bool CanDismiss { get; private set; }
 
     public string Text { get => _text; private set => Set(ref _text, value); }
     public bool IsParked { get => _isParked; private set => Set(ref _isParked, value); }
 
-    /// What the bridge will do with it: nothing is sent while the queue is parked.
-    public string StateText => IsParked
-        ? "已暂停：保留文本，恢复队列后按序发送"
-        : "排队中：当前回合结束后按序发送";
+    public string StateText { get; private set; } = string.Empty;
 
-    public void Update(QueuedMessage message)
+    public void Update(QueuedMessage message, BridgeSnapshot snapshot)
     {
-        Text = message.Text;
-        IsParked = message.IsParked;
+        Snapshot = snapshot;
+        Text = string.IsNullOrWhiteSpace(message.Text) ? "（仅附件）" : message.Text;
+        IsParked = message.IsParked || snapshot.QueuePaused == true;
+        CanCancel = message.IsKnownUnsent(snapshot.Provider);
+        CanDismiss = message.DeliveryUncertain == true && snapshot.QueuePaused == true &&
+            snapshot.QueueOrEmpty[0].Id == Id;
+        StateText = message.DeliveryUncertain == true ? $"可能已送达，请先核对原会话。请求 ID {Id}"
+            : !CanCancel ? "请先升级桥接服务，旧版无法确认消息是否已送达。"
+            : IsParked ? "已暂停，恢复队列后按序发送" : "排队中，当前回合结束后按序发送";
         OnPropertyChanged(nameof(StateText));
+        OnPropertyChanged(nameof(CanCancel));
+        OnPropertyChanged(nameof(CanDismiss));
     }
 }
 
