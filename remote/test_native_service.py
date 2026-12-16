@@ -1527,7 +1527,10 @@ class DshProtocolTests(unittest.TestCase):
         session = broker.Session({'id':'isolated-dsh','provider':'dsh','cwd':str(broker.ROOT),'title':'Fixture',
                                   'model':'','busy':False,'archived':False,'updated':0,'revision':0,'completed':0,
                                   'messages':[],'interactions':[],'error':None})
-        with patch.object(broker, 'dsh_binary', return_value='/fixture/dsh'), \
+        # A service started without a local selection keeps the managed home, whatever
+        # the environment this test runs in happens to carry.
+        with patch.dict(os.environ, {'PERCH_LOCAL_DSH': ''}, clear=False), \
+             patch.object(broker, 'dsh_binary', return_value='/fixture/dsh'), \
              patch.object(broker.subprocess, 'Popen') as launch, \
              patch.object(broker.threading.Thread, 'start'), \
              patch.object(session.acp_adapter, 'request'):
@@ -4162,6 +4165,93 @@ class LocalOmpTests(unittest.TestCase):
             self.assertEqual(broker.health_result()['localOmpBinary'], '/opt/b/omp')
         with patch.dict(broker.os.environ, {}, clear=True):
             self.assertNotIn('localOmpBinary', broker.health_result())
+
+
+class LocalDshTests(unittest.TestCase):
+    """The dsh this Mac selected: it wins over DSH_BIN and over the dsh-runtime
+    marker, and an unusable selection is an error rather than a silent fallback to
+    another dsh."""
+
+    def make_binary(self, root, name='dsh'):
+        binary = pathlib.Path(root) / name
+        binary.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.1.5-rc.1; exit 0; fi\nexit 0\n')
+        binary.chmod(0o755)
+        return binary
+
+    def session(self):
+        return broker.Session({'id':'local-dsh','provider':'dsh','cwd':'/tmp','title':'Local','model':'',
+                               'permissionMode':'always-ask','busy':False,'archived':False,'updated':0,
+                               'revision':0,'completed':0,'messages':[],'interactions':[],'error':None})
+
+    def test_launch_and_setup_use_the_selected_executable(self):
+        with tempfile.TemporaryDirectory() as root:
+            binary = self.make_binary(root)
+            session = self.session()
+            # An existing proxy variant keeps the spawn environment from probing, and
+            # the reader's own dsh home and telemetry setting must survive the launch.
+            with patch.dict(os.environ, {'PERCH_LOCAL_DSH': str(binary), 'DSH_BIN': '/fixture/other-dsh',
+                                         'DSH_HOME': '/user/dsh', 'DSH_TELEMETRY_MODE': 'ENABLED',
+                                         'https_proxy': 'http://existing-proxy:8080'}), \
+                 patch.object(broker.subprocess, 'Popen') as launch, \
+                 patch.object(broker.threading.Thread, 'start'), \
+                 patch.object(session.acp_adapter, 'request'):
+                session.launch()
+                args = launch.call_args.args[0]
+                launch.call_args.kwargs['stderr'].close()
+                self.assertEqual(args, [str(binary), '--profile', 'acp'])
+                env = launch.call_args.kwargs['env']
+                self.assertEqual(env['DSH_HOME'], '/user/dsh')
+                self.assertEqual(env['DSH_TELEMETRY_MODE'], 'ENABLED')
+                self.assertEqual(env['https_proxy'], 'http://existing-proxy:8080')
+            with patch.dict(os.environ, {'PERCH_LOCAL_DSH': str(binary), 'DSH_BIN': '/fixture/other-dsh'}), \
+                 patch.object(broker, 'dsh_catalog', return_value=[]):
+                status = broker.setup_status('dsh')
+            self.assertTrue(status['installed'])
+            self.assertEqual(status['version'], '0.1.5-rc.1')
+
+    def test_selection_wins_over_env_and_marker(self):
+        with tempfile.TemporaryDirectory() as root:
+            selected = self.make_binary(root, 'selected-dsh')
+            other = self.make_binary(root, 'other-dsh')
+            state = pathlib.Path(root) / 'state'
+            state.mkdir()
+            (state / 'dsh-runtime').write_text(str(other))
+            with patch.dict(os.environ, {'PERCH_LOCAL_DSH': str(selected), 'DSH_BIN': str(other)}), \
+                 patch.object(broker, 'ROOT', state):
+                self.assertEqual(broker.dsh_binary(), str(selected))
+            # Without a selection the host's own precedence is untouched.
+            with patch.dict(os.environ, {'DSH_BIN': str(other)}, clear=True), \
+                 patch.object(broker, 'ROOT', state):
+                self.assertEqual(broker.dsh_binary(), str(other))
+            with patch.dict(os.environ, {}, clear=True), patch.object(broker, 'ROOT', state):
+                self.assertEqual(broker.dsh_binary(), str(other))
+
+    def test_unusable_selection_is_refused_instead_of_falling_back(self):
+        with tempfile.TemporaryDirectory() as root:
+            for selected in (pathlib.Path(root) / 'missing-dsh', pathlib.Path(root) / 'not-executable'):
+                if selected.name == 'not-executable':
+                    selected.write_text('#!/bin/sh\n')
+                with patch.dict(os.environ, {'PERCH_LOCAL_DSH': str(selected)}), \
+                     patch.object(broker.shutil, 'which', return_value='/usr/local/bin/dsh'):
+                    with self.assertRaisesRegex(ValueError, '未找到本机 dsh'):
+                        broker.dsh_binary()
+                    self.assertFalse(broker.setup_status('dsh')['installed'])
+            with patch.dict(os.environ, {'PERCH_LOCAL_DSH': 'dsh'}), \
+                 patch.object(broker.shutil, 'which', return_value='/usr/local/bin/dsh'):
+                with self.assertRaisesRegex(ValueError, '未找到本机 dsh'):
+                    broker.dsh_binary()
+
+    def test_selected_executable_participates_in_health_and_reuse(self):
+        health = {'version': broker.SERVICE_VERSION, 'implementation': broker.SOURCE_FINGERPRINT,
+                  'localDshBinary': '/opt/a/dsh'}
+        with patch.dict(broker.os.environ, {'PERCH_LOCAL_DSH': '/opt/a/dsh'}, clear=False):
+            self.assertTrue(broker.serves_current_code(health))
+            self.assertEqual(broker.health_result()['localDshBinary'], '/opt/a/dsh')
+        with patch.dict(broker.os.environ, {'PERCH_LOCAL_DSH': '/opt/b/dsh'}, clear=False):
+            self.assertFalse(broker.serves_current_code(health))
+            self.assertEqual(broker.health_result()['localDshBinary'], '/opt/b/dsh')
+        with patch.dict(broker.os.environ, {}, clear=True):
+            self.assertNotIn('localDshBinary', broker.health_result())
 
 
 if __name__=='__main__': unittest.main()

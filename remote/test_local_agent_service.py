@@ -91,6 +91,37 @@ class LocalAgentServiceTests(unittest.TestCase):
                 execv.assert_called_once_with(sys.executable, [sys.executable,
                     str(SCRIPT.with_name('native-agent-service.py')), '--ensure'])
 
+    def test_dsh_override_is_exported_and_cleared(self):
+        with tempfile.TemporaryDirectory() as root:
+            dsh = self.make_binary(root, 'dsh')
+            env = service.build_bridge_environment(
+                dsh_binary=dsh,
+                base_env={'PATH': '/usr/bin:/bin', 'PERCH_LOCAL_KIMI': '/stale/kimi'},
+                home=root,
+            )
+            self.assertEqual(env['PERCH_LOCAL_DSH'], dsh)
+            self.assertNotIn('PERCH_LOCAL_KIMI', env)
+            # The selected executable's folder leads PATH, so a bridge that has not
+            # learned the selection yet still starts the dsh the reader chose.
+            self.assertEqual(env['PATH'].split(os.pathsep)[:2], [str(pathlib.Path(dsh).parent), '/usr/bin'])
+            cleared = service.build_bridge_environment(
+                kimi_binary=self.make_binary(root, 'kimi'),
+                base_env={'PATH': '/usr/bin', 'PERCH_LOCAL_DSH': '/stale/dsh'},
+                home=root,
+            )
+            self.assertNotIn('PERCH_LOCAL_DSH', cleared)
+
+    def test_main_starts_the_bridge_with_the_selected_dsh(self):
+        with tempfile.TemporaryDirectory() as root:
+            dsh = self.make_binary(root, 'dsh')
+            with patch.object(sys, 'argv', ['local-agent-service.py', '--agent', 'dsh', '--binary', dsh]), \
+                 patch.object(service.os, 'execv') as execv, \
+                 patch.dict(service.os.environ, {'PATH': '/usr/bin'}, clear=True):
+                service.main()
+                self.assertEqual(service.os.environ['PERCH_LOCAL_DSH'], dsh)
+                execv.assert_called_once_with(sys.executable, [sys.executable,
+                    str(SCRIPT.with_name('native-agent-service.py')), '--ensure'])
+
     def test_missing_or_relative_executable_is_rejected(self):
         for invalid in ('', 'kimi', '/nonexistent/kimi'):
             with self.assertRaisesRegex(RuntimeError, 'unavailable'):

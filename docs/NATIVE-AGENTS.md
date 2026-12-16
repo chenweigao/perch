@@ -19,7 +19,7 @@ Mac 界面、远端执行。⌘N 选择 Kimi、OMP、Qoder CN、Qoder、DeepSeek
 
 `remote/native-agent-service.py` 是仅监听远端 127.0.0.1 的独立进程，通过系统 SSH 隧道访问；持有 OMP 的 stdin/stdout、Qoder 与 Claude 的 SDK worker、dsh、Kimi 与 agy 的 ACP 进程及 Codex app-server。Mac 断线、退出不关闭这些管道，因此 Agent、工具及待审批请求继续存在。远端使用随机访问令牌，目录/文件限定当前用户访问，Mac 只在内存持有令牌。
 
-远端安装位置：`~/.local/share/agent-workbench/native`。会话目录保存工作台转译后的消息、状态和上游 resume 标识；不会保存 OMP get_state 中的模型 headers、认证配置。Codex 身份与凭据由远端 `codex` CLI 管理，支持官方登录和自定义模型供应商；桥保存 thread UUID、所选 HOME 和供应商标识，不保存凭据。SDK 使用独立 npm 目录，不替换全局 CLI。dsh 会话使用独立的 `DSH_HOME`（托管目录下 `dsh-home/`），不读写用户的 `~/.dsh`；遥测显式 `DSH_TELEMETRY_MODE=DISABLED`；模型凭据沿用远端 `DEEPSEEK_API_KEY` 环境变量，桥不接触。
+远端安装位置：`~/.local/share/agent-workbench/native`。会话目录保存工作台转译后的消息、状态和上游 resume 标识；不会保存 OMP get_state 中的模型 headers、认证配置。Codex 身份与凭据由远端 `codex` CLI 管理，支持官方登录和自定义模型供应商；桥保存 thread UUID、所选 HOME 和供应商标识，不保存凭据。SDK 使用独立 npm 目录，不替换全局 CLI。远端 dsh 会话使用独立的 `DSH_HOME`（托管目录下 `dsh-home/`），不读写用户的 `~/.dsh`；遥测显式 `DSH_TELEMETRY_MODE=DISABLED`；模型凭据沿用远端 `DEEPSEEK_API_KEY` 环境变量，桥不接触。本机 dsh 会话（`PERCH_LOCAL_DSH`，v25 起）相反：沿用读者自己的 `DSH_HOME`、登录与遥测设置，不另建凭据存放处。
 
 ```sh
 # App 内可直接点击「安装 / 更新桥接组件」，也可显式指定机器与 Agent：
@@ -139,7 +139,7 @@ OMP 运行中使用 `steer` RPC，Codex 使用 `turn/steer`；菜单都可改选
 
 消息发送后在会话正文显示完整文字和状态。RPC 确认只表示已接收；观察到运行时的 user message 回显后才合并到历史。引导不会替换当前 turnId，停止仍针对当前任务。失败或未确认的消息保持可见，不自动重放。
 
-更新桥接文件后，已运行的服务仍是旧代码；下一次检查会读取会话状态，仅在没有运行中任务、待审批请求和异步命令时自动替换旧服务，不会为了升级中断已有任务。等待期间（`--ensure` 返回 `restartPending`）客户端不再离线报错：对明确核实兼容的协议组合（当前为 v12↔v13、v14 向 v15 过渡、v15 向 v16 过渡、v16 向 v17 过渡、v17 向 v18 过渡、v18 向 v19 过渡、v19 向 v20 过渡、v20 向 v21 过渡、v21 向 v22 过渡、v22 向 v23 过渡、v23 向 v24 过渡，以及同版本仅源码指纹不同的刷新），连接继续经由旧进程读写，侧栏环境行显示「桥接更新待生效 · N 个任务运行中」，并周期重探；任务全部结束后自动切到新服务，目录、选中的会话与对话现场保持不变。agy 需 v15 起；旧桥继续服务既有 Agent，不能创建 agy 会话。不兼容的旧协议仍按版本门禁拒绝，保留上次成功目录为离线状态，不读写。
+更新桥接文件后，已运行的服务仍是旧代码；下一次检查会读取会话状态，仅在没有运行中任务、待审批请求和异步命令时自动替换旧服务，不会为了升级中断已有任务。等待期间（`--ensure` 返回 `restartPending`）客户端不再离线报错：对明确核实兼容的协议组合（当前为 v12↔v13、v14 向 v15 过渡、v15 向 v16 过渡、v16 向 v17 过渡、v17 向 v18 过渡、v18 向 v19 过渡、v19 向 v20 过渡、v20 向 v21 过渡、v21 向 v22 过渡、v22 向 v23 过渡、v23 向 v24 过渡、v24 向 v25 过渡，以及同版本仅源码指纹不同的刷新），连接继续经由旧进程读写，侧栏环境行显示「桥接更新待生效 · N 个任务运行中」，并周期重探；任务全部结束后自动切到新服务，目录、选中的会话与对话现场保持不变。agy 需 v15 起；旧桥继续服务既有 Agent，不能创建 agy 会话。不兼容的旧协议仍按版本门禁拒绝，保留上次成功目录为离线状态，不读写。
 
 ## 接入检查
 
@@ -198,4 +198,4 @@ Codex 的 reviewer 始终为 `user`，四档映射如下：
 
 Perch 不修改远端 `config.toml`，也不会在恢复时放宽会话权限。旧 Codex 默认值 `ask`、`auto-review` 安全迁移为 `workspace-ask`，`full-access` 保留。管理策略或运行时不接受所选权限时，错误仍通过任务错误通道展示，不自动降级或放宽。
 
-权限字段及 Codex 参数已对照当前运行时协议；Codex 权限需 native service v3 起，Claude Code 附件需 v5 起，Codex 附件需 v6 起，Claude Code 子 Agent 需 v7 起，Claude Agent SDK 0.3.302 需 v8 起，Codex 子线程需 v9 起，Qoder 双区模型目录与切换需 v10 起，Claude 模型目录与创建时 effort 需 v11 起，Antigravity 需 v15 起，ACP 无响应上报与本地停止需 v16 起，worker 退出时把失效审批写入历史需 v17 起，本机 OMP 需 v21 起，OMP 附件需 v22 起，dsh 附件需 v23 起，Qoder 附件需 v24 起，服务升级应等待活跃任务结束。Codex 官方语义见 [Sandbox](https://learn.chatgpt.com/docs/sandboxing)。
+权限字段及 Codex 参数已对照当前运行时协议；Codex 权限需 native service v3 起，Claude Code 附件需 v5 起，Codex 附件需 v6 起，Claude Code 子 Agent 需 v7 起，Claude Agent SDK 0.3.302 需 v8 起，Codex 子线程需 v9 起，Qoder 双区模型目录与切换需 v10 起，Claude 模型目录与创建时 effort 需 v11 起，Antigravity 需 v15 起，ACP 无响应上报与本地停止需 v16 起，worker 退出时把失效审批写入历史需 v17 起，本机 OMP 需 v21 起，OMP 附件需 v22 起，dsh 附件需 v23 起，Qoder 附件需 v24 起，本机 dsh 需 v25 起，服务升级应等待活跃任务结束。Codex 官方语义见 [Sandbox](https://learn.chatgpt.com/docs/sandboxing)。

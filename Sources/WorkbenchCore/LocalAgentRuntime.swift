@@ -28,6 +28,7 @@ public enum LocalAgentRuntime {
         if let codex = binaries[.codex] { arguments += ["--codex-binary", codex] }
         if let agy = binaries[.agy] { arguments += ["--agy-binary", agy] }
         if let omp = binaries[.omp] { arguments += ["--omp-binary", omp] }
+        if let dsh = binaries[.dsh] { arguments += ["--dsh-binary", dsh] }
         return try await SetupCommandRunner.run("/usr/bin/python3", arguments,
             timeout: 20, environment: LocalAgentDiscovery.environment)
     }

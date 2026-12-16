@@ -7,7 +7,7 @@ ROOT = pathlib.Path(os.environ.get('AWB_NATIVE_ROOT', '~/.local/share/agent-work
 ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
 ROOT.chmod(0o700)
 os.umask(0o077)
-SERVICE_VERSION = 24
+SERVICE_VERSION = 25
 # Subagent text and thinking are forwarded into each subagent's own transcript.
 # Probe 2026-10-18 (SDK 0.3.280, CLI 2.1.302): every subagent assistant/user
 # message carried parent_tool_use_id, and no unparented stream delta held
@@ -300,6 +300,13 @@ def apply_qoder_selection(state, entry, thinking):
     else: state.pop('qoderContextWindow', None)
 
 def dsh_binary():
+    """The dsh the caller selected, or the one this host installed. A selected
+    executable that cannot be run is an error rather than a silent fallback to a
+    different dsh."""
+    local = os.environ.get('PERCH_LOCAL_DSH')
+    if local:
+        if os.path.isabs(local) and os.access(local, os.X_OK): return local
+        raise ValueError('未找到本机 dsh')
     if os.environ.get('DSH_BIN'): return os.environ['DSH_BIN']
     marker = ROOT / 'dsh-runtime'
     if marker.exists():
@@ -2665,7 +2672,14 @@ class Session:
             if s.get('thinking'): args += ['--thinking',s['thinking']]
         elif s['provider'] == 'dsh':
             args = [dsh_binary(),'--profile','acp']
-            env = dict(os.environ, DSH_HOME=str(ROOT/'dsh-home'), DSH_TELEMETRY_MODE='DISABLED')
+            if os.environ.get('PERCH_LOCAL_DSH'):
+                # A local session is the reader's own dsh, exactly as the local kimi,
+                # agy and codex sessions are: their home, login and settings are left
+                # alone, so the CLI login they already have keeps working and Perch
+                # never creates a second credential store.
+                env = proxy_aware_spawn_env()
+            else:
+                env = dict(os.environ, DSH_HOME=str(ROOT/'dsh-home'), DSH_TELEMETRY_MODE='DISABLED')
         elif s['provider'] == 'kimi':
             args = [kimi_binary(),'acp']
             env = proxy_aware_spawn_env()
@@ -3535,6 +3549,8 @@ def health_result():
         result['localAgyBinary']=os.path.abspath(os.environ['PERCH_LOCAL_AGY'])
     if os.environ.get('PERCH_LOCAL_OMP'):
         result['localOmpBinary']=os.path.abspath(os.environ['PERCH_LOCAL_OMP'])
+    if os.environ.get('PERCH_LOCAL_DSH'):
+        result['localDshBinary']=os.path.abspath(os.environ['PERCH_LOCAL_DSH'])
     return result
 
 def serves_current_code(health):
@@ -3552,6 +3568,8 @@ def serves_current_code(health):
     if local_agy and health.get('localAgyBinary')!=os.path.abspath(local_agy): return False
     local_omp=os.environ.get('PERCH_LOCAL_OMP')
     if local_omp and health.get('localOmpBinary')!=os.path.abspath(local_omp): return False
+    local_dsh=os.environ.get('PERCH_LOCAL_DSH')
+    if local_dsh and health.get('localDshBinary')!=os.path.abspath(local_dsh): return False
     if not SOURCE_FINGERPRINT: return True
     return health.get('implementation')==SOURCE_FINGERPRINT
 

@@ -5,8 +5,8 @@ installation paths and the inherited PATH with a bounded `--version` probe.
 Use **Choose path** for an installation outside those paths. A successful probe
 establishes CLI availability, not credentials or successful model inference.
 
-Kimi, Codex, Antigravity and OMP can be connected and used in an existing Mac project directory.
-Claude Code, Qoder and dsh are detected but do not yet offer local execution.
+Kimi, Codex, Antigravity, OMP and dsh can be connected and used in an existing Mac project directory.
+Claude Code and Qoder are detected but do not yet offer local execution.
 The selected executable paths are saved with the stable local environment.
 
 - Kimi, Codex and Antigravity run through the local native agent bridge (`native-agent-service.py --ensure`),
@@ -20,6 +20,15 @@ The selected executable paths are saved with the stable local environment.
   executable that cannot be run is an error, never a silent fallback to another `omp` on PATH.
   Local OMP has unit coverage for selection, launch, catalog, setup and service reuse; it has not
   been live-tested on a real Mac yet.
+- dsh runs through the same local bridge from bridge v25, with the selected executable passed as
+  `PERCH_LOCAL_DSH`; the bridge starts it as `dsh --profile acp`. The selection wins over `DSH_BIN`
+  and over a `dsh-runtime` marker in the state directory, and a selected executable that cannot be
+  run is an error rather than a silent fallback to another `dsh` on PATH. Unlike a remote dsh
+  session, a local one keeps the reader's own `DSH_HOME`, login and telemetry setting, so the CLI
+  login they already have keeps working and Perch never creates a second credential store; the
+  bridge still keeps its own transcript and session state in the local bridge state. Local dsh has
+  unit coverage for selection, launch, setup and service reuse; it has not been live-tested on a
+  real Mac yet.
 - Existing conversation, effort, approval, stop and reconnect controls are reused.
   Closing Perch disconnects the client without terminating active tasks.
 - File and Git browsing execute the existing read-only commands in the selected
