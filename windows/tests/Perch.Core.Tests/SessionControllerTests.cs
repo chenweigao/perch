@@ -641,6 +641,70 @@ public class SessionControllerTests
     }
 
     [Fact]
+    public async Task APageBehindTheLatestDeltaCatchesUpWithoutRewindingTheTail()
+    {
+        var first = Fixtures.Read<BridgeSnapshot>("session-snapshot-long-paged.json");
+        var older = Fixtures.Read<BridgeSnapshot>("session-snapshot-long-older.json");
+        var tool = Fixtures.Read<BridgeSnapshot>("session-snapshot-delta-append.json").MessagesOrEmpty[^1];
+        BridgeMessage Result(string text, bool failed)
+        {
+            var part = tool.Content.Single() with
+            {
+                Output = JsonSerializer.SerializeToNode(new[] { new { type = "text", text } }),
+                IsError = failed
+            };
+            return tool with { Content = new[] { part } };
+        }
+        var page = older with { Messages = older.MessagesOrEmpty.SkipLast(1).Append(Result("running", false)).ToArray() };
+        var last = first.MessagesOrEmpty[^1];
+        var tail = last with { Content = new[] { last.Content.Single() with { Text = "new tail" } } };
+        var narrow = first with
+        {
+            Revision = 3, History = first.History! with { BaseRevision = 1, Indices = new[] { 159 } },
+            Messages = new[] { tail }
+        };
+        var wide = narrow with
+        {
+            History = narrow.History! with { Start = 10, Indices = new[] { 109, 159 } },
+            Messages = new[] { Result("failed", true), tail }
+        };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string Delta(int revision, int start) => BridgeRoutes.SessionSnapshot(first.Id, revision, start, first.History!.Epoch);
+        var bridge = new FixtureBridge { OlderGate = gate.Task }
+            .WithCatalog("sessions-long.json")
+            .WithSnapshot("/sessions/ses-long?turns=25", "session-snapshot-long-paged.json")
+            .WithJson(OlderPath(110), BridgeJson.Write(page))
+            .WithJson(Delta(1, 110), BridgeJson.Write(narrow))
+            .WithJson(Delta(1, 10), BridgeJson.Write(wide))
+            .WithJson(Delta(3, 10), "{\"unchanged\":true}");
+        var controller = MakeController(bridge);
+        controller.BeginOnlineSession();
+        controller.Select(first.Id);
+        await controller.PollOnceAsync(default);
+        var loading = controller.LoadOlderAsync(default);
+        Assert.False(loading.IsCompleted);
+        await controller.PollOnceAsync(default);
+        Assert.Equal(3, controller.Transcript!.Revision);
+        gate.SetResult();
+        Assert.True(await loading);
+        Assert.Equal(10, controller.Transcript.Start);
+        Assert.Equal(3, controller.Transcript.Revision);
+        Assert.Equal("new tail", controller.Transcript.Messages[^1].Content.Single().Text);
+
+        await controller.PollOnceAsync(default);
+        Assert.Equal(Delta(1, 10), bridge.Requests[^1].PathAndQuery);
+        await controller.PollOnceAsync(default);
+        Assert.Equal(Delta(3, 10), bridge.Requests[^1].PathAndQuery);
+        var blocks = MessageProjection.Project(controller.Transcript.Messages);
+        Assert.Equal(150, blocks.Count);
+        var result = blocks[109 - controller.Transcript.Start];
+        Assert.Equal(tool.Id, result.MessageId);
+        Assert.Equal("failed", result.Text);
+        Assert.True(result.IsError);
+        Assert.Equal("new tail", blocks[^1].Text);
+    }
+
+    [Fact]
     public async Task LoadingOlderTwiceReachesTheStartOfHistory()
     {
         var bridge = new FixtureBridge()

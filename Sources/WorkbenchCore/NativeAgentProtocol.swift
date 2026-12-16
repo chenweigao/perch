@@ -135,6 +135,10 @@ public struct NativeHistoryWindow: Decodable {
     public let indices: [Int]?
     public let baseRevision: Int?
 
+    // Local coverage of the joined pages. Only the bridge's fields are decoded.
+    fileprivate var joinedRevision: Int?
+    private enum CodingKeys: String, CodingKey { case epoch, start, total, end, indices, baseRevision }
+
     /// Patches `window`, the messages held from absolute index `start`, with
     /// `changes` in ascending index order: an index inside the window replaces,
     /// the index just past it appends. The result is cut to `total` and must end
@@ -158,6 +162,8 @@ public struct NativeHistoryWindow: Decodable {
 
 extension NativeAgentSnapshot {
     public var hasOlder: Bool { (history?.start ?? 0) > 0 }
+    /// A late page can predate edits outside the last poll's narrower window.
+    public var deltaRevision: Int { history?.joinedRevision ?? revision }
 
     public func applying(to previous: NativeAgentSnapshot?) throws -> NativeAgentSnapshot {
         var result = self
@@ -165,7 +171,7 @@ extension NativeAgentSnapshot {
         if result.subagents == nil, let previous, previous.id == id { result.subagents = previous.subagents }
         guard let window = history, let indices = window.indices else { return result }
         guard let previous, previous.id == id, let old = previous.history,
-              old.epoch == window.epoch, previous.revision == window.baseRevision,
+              old.epoch == window.epoch, previous.deltaRevision == window.baseRevision, revision >= previous.revision,
               old.start == window.start, window.total >= old.start,
               indices.count == messages.count else { throw WorkbenchError("Invalid transcript delta base") }
         result.messages = try NativeHistoryWindow.merge(previous.messages, start: old.start, total: window.total,
@@ -182,8 +188,9 @@ extension NativeAgentSnapshot {
         var result = self
         result.messages = page.messages + messages
         result.history?.start = window.start
-        // Keep our revision and roster: the page only extends history, and the
-        // next delta reconciles edits that raced it.
+        // Keep the live revision and roster. Ask for changes since the oldest
+        // page, including when several pages were batched before publication.
+        result.history?.joinedRevision = min(deltaRevision, page.deltaRevision)
         return result
     }
 

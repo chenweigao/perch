@@ -34,6 +34,14 @@ func checkIncrementalLoading() throws {
         preconditionFailure("A delta for the pre-expansion window was accepted") } catch {}
     let combined = try delta.applying(to: expanded)
     precondition(combined.messages.map(\.id) == ["zero", "one", "two", "edited three", "four"])
+    // A late page lowers only the base for the next read. An older response
+    // at that base must never overwrite the newer tail.
+    let late = try wire(4, 2, 4, ["two", "new tail"]).prepending(page)
+    precondition(late.revision == 4 && late.deltaRevision == 2)
+    do { _ = try wire(3, 0, 4, ["old tail"], indices: [3], base: 2).applying(to: late)
+        preconditionFailure("A catch-up delta rewound the tail") } catch {}
+    let caughtUp = try wire(4, 0, 4, ["edited one", "new tail"], indices: [1, 3], base: 2).applying(to: late)
+    precondition(caughtUp.deltaRevision == 4 && caughtUp.messages.map(\.id) == ["zero", "edited one", "two", "new tail"])
     let truncated = try wire(3, 0, 4, [], indices: [], base: 2).applying(to: combined)
     precondition(truncated.messages.count == 4)
     let reset = try wire(1, 0, 1, ["new history"], epoch: "two").applying(to: truncated)
