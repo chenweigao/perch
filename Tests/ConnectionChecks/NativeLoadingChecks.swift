@@ -9,6 +9,7 @@ import WorkbenchCore
     var snapshotDelay: Duration = .zero
     var revision = 1
     var changes: [Int: String] = [:]
+    var toolIndex: Int?
     var pendingDelta: (CheckedContinuation<Data, Error>, Data)?
     var pending: (CheckedContinuation<Data, Error>, Data)?
     func request(_ path: String, _ body: JSONValue?) async throws -> Data {
@@ -29,8 +30,13 @@ import WorkbenchCore
         if delta == revision { return Data(#"{"unchanged":true}"#.utf8) }
         let indices = delta == nil ? Array(start..<end) : changes.keys.filter { $0 >= start }.sorted()
         value["messages"] = indices.map { i in
-            ["id": "\(id)-\(i)", "role": i % 2 == 0 ? "user" : "assistant", "created_at": "0",
-             "content": [["type": "text", "text": changes[i] ?? "Message \(i)"]]] as [String: Any]
+            if i == toolIndex {
+                let part: [String: Any] = ["type": "tool_result", "tool_call_id": "slow", "is_error": changes[i] != nil,
+                                          "output": [["type": "text", "text": changes[i] ?? "running"]]]
+                return ["id": "codex-result:slow", "role": "tool", "created_at": "0", "content": [part]] as [String: Any]
+            }
+            return ["id": "\(id)-\(i)", "role": i % 2 == 0 ? "user" : "assistant", "created_at": "0",
+                    "content": [["type": "text", "text": changes[i] ?? "Message \(i)"]]] as [String: Any]
         }
         value["interactions"] = []
         var history: [String: Any] = ["epoch": "one", "start": start, "end": end, "total": 240]
@@ -113,5 +119,34 @@ import WorkbenchCore
     try await raced.poll()
     precondition(raced.snapshot?.revision == 3 && raced.snapshot?.messages[61].content.first?.text == "edit after page")
     raced.disconnect()
+
+    // Opposite delivery order: the narrow delta advances the tail before
+    // the page containing a running command arrives. No further edits follow.
+    for all in [false, true] {
+        let late = LoadingTransport()
+        late.busy = true; late.toolIndex = 101; late.holdHistory = true
+        let reader = NativeAgentConnection(host: host, transport: late.request)
+        try await reader.refresh(); reader.select("a")
+        await ConnectionChecks.settle { reader.snapshot?.revision == 1 }
+        if all { reader.loadAllHistoryForSearch() } else { reader.loadOlder() }
+        await ConnectionChecks.settle { late.pending != nil }
+        late.revision = 3; late.changes = [101: "failed", 239: "new tail"]
+        try await reader.poll()
+        precondition(reader.snapshot?.revision == 3 && reader.snapshot?.history?.start == 140)
+        let page = late.pending!; late.pending = nil; late.holdHistory = false
+        page.0.resume(returning: page.1)
+        await ConnectionChecks.settle { !reader.loadingOlder }
+        let start = all ? 0 : 40
+        precondition(reader.snapshot?.history?.start == start && reader.snapshot?.revision == 3)
+        precondition(reader.snapshot?.messages.last?.content.first?.text == "new tail")
+        try await reader.poll()
+        precondition(late.paths.last == "/sessions/a?start=\(start)&epoch=one&revision=1")
+        try await reader.poll()
+        precondition(late.paths.last == "/sessions/a?start=\(start)&epoch=one&revision=3")
+        let tool = reader.conversation.presentationSnapshot?.messages[101 - start].content.first
+        precondition(tool?.isError == true && tool?.output?.array.first?["text"].string == "failed")
+        precondition(reader.snapshot?.messages.count == 240 - start && reader.snapshot?.messages.last?.content.first?.text == "new tail")
+        reader.disconnect()
+    }
     print("PASS: native catalog cadence, initial page, duplicate-load suppression, complete history, return window and stale page isolation")
 }

@@ -921,6 +921,7 @@
 "草稿保存失败：%@" = "Drafts could not be saved: %@";
 "当前 Agent 不支持附件；可在消息中提供运行环境中的文件路径。" = "This agent does not accept attachments. You can include file paths from the execution environment in your message.";
 "核对并重试" = "Reconcile and retry";
+"仅移除本地记录" = "Remove locally";
 "先核对原请求的接收状态，避免重复执行。" = "Check the original request receipt before retrying to avoid duplicate execution.";
 
 "尚未连接所选 Agent。" = "The selected agent is not connected.";

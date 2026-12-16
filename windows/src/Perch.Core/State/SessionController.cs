@@ -203,9 +203,9 @@ public sealed class SessionController
         lock (_stateGate)
         {
             // A first read of a selection is paged, establishing the history window. Later
-            // reads are deltas pinned to that window and the revision we hold.
+            // reads ask for changes since the revision covered by the whole window.
             query = Transcript is { Epoch: { } epoch } && Snapshot?.Id == id
-                ? SnapshotQuery.Delta((int)Transcript.Revision, Transcript.Start, epoch)
+                ? SnapshotQuery.Delta((int)Transcript.DeltaRevision, Transcript.Start, epoch)
                 : SnapshotQuery.FirstPage();
         }
 
@@ -234,14 +234,14 @@ public sealed class SessionController
             {
                 // An older page widened the window while this delta was in flight, so the
                 // delta describes the narrower window we no longer index from. Keep the
-                // page and the revision we hold: the next read asks for the widened
+                // page and its delta base: the next read asks for the widened
                 // window and reconciles everything since. Re-reading the first page here
                 // would throw the older page away.
                 return false;
             }
-            Snapshot = snapshot;
             if (!needsFullRead)
             {
+                Snapshot = snapshot;
                 Transcript = Transcript.FromFull(snapshot);
                 return true;
             }

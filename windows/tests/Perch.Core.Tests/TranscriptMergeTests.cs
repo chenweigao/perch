@@ -289,6 +289,30 @@ public class TranscriptMergeTests
     }
 
     [Fact]
+    public void ADelayedPageChangesTheDeltaBaseWithoutAllowingAnOlderTail()
+    {
+        var latest = Read("session-snapshot-long-paged.json") with { Revision = 4 };
+        var transcript = Transcript.FromFull(latest);
+        Assert.True(transcript.TryPrependOlder(Read("session-snapshot-long-older.json")));
+        Assert.Equal(4, transcript.Revision);
+        Assert.Equal(1, transcript.DeltaRevision);
+
+        // A second narrow poll was already in flight when the page landed.
+        var narrow = latest with
+        {
+            Revision = 5, History = latest.History! with { BaseRevision = 4, Indices = new[] { 159 } },
+            Messages = new[] { Msg(159) }
+        };
+        Assert.False(transcript.TryApplyDelta(narrow, out var needsFull, out var moved));
+        Assert.True(moved);
+        Assert.False(needsFull);
+        var stale = narrow with { Revision = 3, History = narrow.History! with { Start = 10, BaseRevision = 1 } };
+        Assert.False(transcript.TryApplyDelta(stale, out _));
+        Assert.Equal(10, transcript.Start);
+        Assert.Equal("codex:long-79", transcript.Messages[^1].Id);
+    }
+
+    [Fact]
     public void ADeltaForTheWidenedWindowAppliesAndClearsThePendingWidening()
     {
         var transcript = Transcript.FromFull(Read("session-snapshot-long-paged.json"));
